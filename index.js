@@ -1,7 +1,7 @@
 import {isGenerating} from '../../../../script.js';
 import {promptManager} from '../../../openai.js';
 import {getSortedEntries} from '../../../world-info.js';
-import {ctx,settings,room,key,owner,copy,save,avatar,card,profile,profiles,model,models,preset,presetId,
+import {ctx,settings,current,room,key,owner,copy,save,avatar,card,profile,profiles,model,models,preset,presetId,
     order,switches,setSwitches,snapshot,remember,restore,choose,personaNames,fields,original,subject,draft,storeDraft,effective} from './state.js';
 import * as gen from './generation.js';
 
@@ -72,6 +72,7 @@ function details(p,label,text){
     node('pre',d,text);
 }
 function rerender(message){
+    if(!host || panel.hidden || !main)return;
     const y=main.scrollTop;
     draw();
     main.scrollTop=y;
@@ -83,7 +84,42 @@ function open(i){
     draw();
     main.scrollTop=0;
 }
-function close(){panel.hidden=true;revision++;refreshBar();}
+function close(){
+    panel.hidden=true; revision++;
+    panel.replaceChildren(); main=foot=null;
+    refreshBar();
+}
+let barKey, sessionBase, managed=false;
+function signature(){ return JSON.stringify([ctx().mainApi,ctx().chatCompletionSettings?.chat_completion_source,model()]); }
+function favorite(line,kind,id,label){
+    const s=settings(), key=JSON.stringify([kind,id]), pinned=s.pins?.[key];
+    button(line,pinned?'★':'☆',()=>{
+        if(pinned)delete s.pins[key];
+        else (s.pins??={})[key]=label;
+        save();rerender();
+    },'star').title='홈에 고정';
+}
+function shortcuts(p){
+    const currentOrder=new Map(order().map(e=>[e.identifier,e.enabled])), overrides=switches();
+    for(const [key,label] of Object.entries(settings().pins||{})){
+        const [kind,id]=JSON.parse(key);
+        if(kind==='toggle'){
+            const [group,k]=id;
+            if(group!==presetId()||!currentOrder.has(k))continue;
+            const line=row(p),on=overrides[k]??currentOrder.get(k);
+            favorite(line,kind,id,label);
+            flex(line,label);
+            button(line,on?'ON':'OFF',()=>{setSwitches({...overrides,[k]:!on});rerender();},on?'on':'');
+        } else {
+            if(kind==='model' && id[0]!==ctx().chatCompletionSettings?.chat_completion_source)continue;
+            const line=row(p);
+            favorite(line,kind,id,label);
+            button(line,({model:'모델',avatar:'페르소나',preset:'프리셋'})[kind]+' · '+label,
+                ()=>change(kind,kind==='model'?id[1]:id),'grow item');
+        }
+    }
+}
+
 const title=()=>ctx().getCurrentChatId()||'채팅을 선택해 주세요';
 function refreshBar(){
     if(!host) return;
@@ -93,8 +129,13 @@ function refreshBar(){
     fab.style.width=fab.style.height=s.size+'px';
     bar.hidden=s.mode==='float'||!!s.fold;
     fold.hidden=s.mode==='float'||!s.fold;
+    if(bar.hidden)return;
+    const display=(id,name)=>s.aliases?.[JSON.stringify([id,name])]||name;
+    const items=['☰',display(1,model())||'모델',display(2,preset())||'프리셋',ctx().name1||'페르소나','캐릭터','책 '+(gen.lastActive().length||0),'QR','기록','⚙'];
+    const next=JSON.stringify([items,s.hide,panel.hidden?-1:tab]);
+    if(next===barKey)return;
+    barKey=next;
     bar.replaceChildren();
-    const items=['☰',model()||'모델',preset()||'프리셋',ctx().name1||'페르소나','캐릭터','책 '+(room().last?.length||0),'QR','기록','⚙'];
     items.forEach((t,i)=>{
         if((s.hide||[]).includes(i) && i!==0) return;
         button(bar,t,()=>open(i),!panel.hidden&&i===tab?'on':'').title=tabs[i]+' · '+t;
@@ -116,10 +157,18 @@ function enqueue(work) {
 function change(field,value) {
     if(isGenerating()) throw Error('응답 생성이 끝난 뒤 변경해 주세요.');
     return enqueue(async valid=>{
+        sessionBase??=snapshot();
         await choose(field,value);
+        if(valid() && field==='model'){
+            const linked=settings().links?.[signature()];
+            if(linked && linked!==preset()){
+                await choose('preset',linked);
+                if(valid() && model()!==value)await choose('model',value);
+            }
+        }
         if(valid()){
-            if(!room().manual)remember();
-            rerender('이 채팅에 적용했어요.');
+            if(!current()?.manual){managed=true;remember();}
+            if(!panel.hidden)rerender('이 채팅에 적용했어요.');
         }
     });
 }
@@ -129,12 +178,18 @@ function switchRoom(){
     if(!host)return;
     close();
     if(!key())return;
-    const s=settings(),r=room();
-    if(!s.base){s.base=snapshot();save();}
-    if(!r.manual)enqueue(async valid=>{
-        const target=r.setup||{...s.base,avatar:ctx().chatMetadata?.persona || avatar()};
-        await restore(target,valid);
-        if(valid()&&!r.setup)remember();
+    const s=settings(),r=current();
+    if(r?.manual){managed=false;return;}
+    const target=r?.setup || s.defaultSetup || (managed?sessionBase:null);
+    managed=!!r?.setup;
+    if(!target)return;
+    sessionBase??=snapshot();
+    const desired={...target};
+    if(!r?.setup)desired.avatar=ctx().chatMetadata?.persona||target.avatar;
+    for(const field of s.ignore||[])delete desired[field];
+    if(s.ignore?.includes('profile'))delete desired.api;
+    enqueue(async valid=>{
+        await restore(desired,valid);
         if(valid()&&!panel.hidden)rerender('설정을 불러왔어요.');
     });
 }
@@ -142,17 +197,19 @@ function home(){
     const p=box('이 채팅의 설정');
     for(const [i,t] of [[1,(profile()==='<None>'?'기본 연결':profile())+' · '+model()],[2,preset()+' · 토글 '+Object.keys(switches()).length+'개 지정'],
         [3,ctx().name1+' · '+(draft(true).name||'기본')],[4,draft(false).name||card()?.name||'기본'],
-        [5,'활성 '+(room().last?.length||0)+' · 수정 '+Object.keys(room().entries||{}).length+' · 추가 '+(room().added?.length||0)],
+        [5,'활성 '+(gen.lastActive().length||0)+' · 수정 '+Object.keys(room().entries||{}).length+' · 추가 '+(room().added?.length||0)],
         [6,(globalThis.quickReplyApi?.listChatSets()||[]).join(', ')||'세트 관리']]){
         const line=row(p);
         button(line,tabs[i]+'　 '+t,()=>open(i),'grow item');
     }
     const actions=node('div',p,'','wrap');
-    button(actions,'현재 조합 기억',()=>{room().manual=false;remember();rerender('저장했어요.');},'primary');
-    button(actions,room().manual?'자동 복원 꺼짐':'자동 복원 켜짐',()=>{room().manual=!room().manual;save();rerender();},room().manual?'':'on');
+    button(actions,'현재 조합 기억',()=>{room().manual=false;managed=true;remember();save();rerender('저장했어요.');},'primary');
+    button(actions,room().manual?'자동 복원 꺼짐':'자동 복원 켜짐',()=>{room().manual=!room().manual;managed=!room().manual;if(managed)remember();save();rerender();},room().manual?'':'on');
     hint(p,'리모컨에서 전환한 연결·모델·프리셋·페르소나를 기억해요. 실리태번에서 직접 변경한 조합은 여기서 저장하세요.');
     const fav=box('즐겨찾기');
-    qrList(fav,true);
+    shortcuts(fav);
+    if(settings().stars.length)qrList(fav,true);
+    if(!settings().stars.length&&!Object.keys(settings().pins||{}).length)hint(fav,'모델 · 프리셋 · 토글 · 페르소나 · QR에서 ☆을 눌러 고정해 보세요.');
     const sets=box('플레이 세트');
     const name=input(sets,null);
     name.placeholder='새 세트 이름';
@@ -184,13 +241,14 @@ function importRoom(data){
     if(!confirm('이 방의 리모컨 설정을 교체할까요? 채팅 내용은 유지돼요.'))return;
     const {qr,last,manual,...next}=copy(data);
     const api=globalThis.quickReplyApi;
+    sessionBase??=snapshot(); managed=true;
     settings().rooms[key()]={...next,last:room().last};
     save();
     if(qr&&api){
         for(const n of api.listChatSets())if(!qr.includes(n))api.removeChatSet(n);
         for(const n of qr)if(api.listSets().includes(n)&&!api.listChatSets().includes(n))api.addChatSet(n);
     }
-    return enqueue(async valid=>{await restore(next.setup||settings().base,valid);if(valid())rerender('불러왔어요.');});
+    return enqueue(async valid=>{await restore(next.setup||settings().defaultSetup,valid);if(valid())rerender('불러왔어요.');});
 }
 function connections(){
     const p=box('연결 프로필');
@@ -200,12 +258,24 @@ function connections(){
     const field=input(line,null,model());
     button(line,'적용',()=>change('model',field.value.trim()),'primary');
     const list=searchable(m,'모델 검색');
-    for(const name of models())button(row(list),name,()=>change('model',name),'grow item '+(name===model()?'on':''));
+    const selected=model(),src=ctx().chatCompletionSettings?.chat_completion_source;
+    for(const name of new Set(models())){
+        const line=row(list);
+        favorite(line,'model',[src,name],name);
+        button(line,name,()=>change('model',name),'grow item '+(name===selected?'on':''));
+    }
+    const group=box('모델과 프리셋 연결'),id=signature(),s=settings();
+    select(group,selected,[['','자동 전환 안 함'],...(ctx().getPresetManager()?.getAllPresets()||[])],s.links?.[id]||'',v=>{
+        (s.links??={})[id]=v;save();status('모델 연결을 저장했어요.');
+    });
+    hint(group,'리모컨에서 이 모델을 직접 선택할 때 적용해요. 방에 저장해 둔 조합이 우선이에요.');
     if(!list.children.length)hint(m,'사용 중인 API가 모델 목록을 제공하지 않으면 직접 입력하세요.');
 }
 function prompts(){
     const p=box('프리셋');
-    select(p,null,ctx().getPresetManager()?.getAllPresets()||[],preset(),v=>change('preset',v));
+    const choice=row(p);
+    select(choice,null,ctx().getPresetManager()?.getAllPresets()||[],preset(),v=>change('preset',v));
+    if(preset())favorite(choice,'preset',preset(),preset());
     if(!order().length)return hint(p,'토글은 채팅 완성 프리셋에서 사용할 수 있어요.');
     const overrides=switches(),s=settings(),id=presetId();
     const ops=node('div',p,'','wrap');
@@ -227,6 +297,7 @@ function prompts(){
     for(const e of order()){
         const k=e.identifier, line=row(list);
         const label=promptManager.getPromptById(k)?.name||k;
+        favorite(line,'toggle',[id,k],label);
         flex(line,label);
         const on=overrides[k]??e.enabled;
         const b=button(line,on?'ON':'OFF',()=>{
@@ -239,7 +310,7 @@ function prompts(){
         }
     }
 }
-function genConfig(){return Object.fromEntries(order().map(e=>[e.identifier,switches()[e.identifier]??!!e.enabled]));}
+function genConfig(){const overrides=switches();return Object.fromEntries(order().map(e=>[e.identifier,overrides[e.identifier]??!!e.enabled]));}
 function profilesPage(person){
     if(person){
         const p=box('페르소나 전환');
@@ -248,6 +319,7 @@ function profilesPage(person){
         for(const [id,name] of Object.entries(personaNames())){
             const line=row(list);
             const img=node('img',line);
+            favorite(line,'avatar',id,name||id);
             img.src='/thumbnail?type=persona&file='+encodeURIComponent(id);
             img.alt=''; img.loading='lazy';
             button(line,name||id,()=>change('avatar',id),'grow item '+(id===avatar()?'on':''));
@@ -279,6 +351,11 @@ function profilesPage(person){
     const data=()=>({name:name.value.trim(),note:note.value,values:Object.fromEntries(Object.entries(inputs)
         .filter(([k,e])=>e.value!==base[k]).map(([k,e])=>[k,e.value]))});
     const ops=node('div',p,'','wrap');
+    if(ctx().getTokenCountAsync)button(ops,'토큰 수 확인',async b=>{
+        const value=data();
+        const total=await ctx().getTokenCountAsync([...Object.values({...base,...value.values}),value.note].filter(Boolean).join('\n\n'));
+        if(b.isConnected)b.textContent=total+' 토큰 · 다시 계산';
+    });
     button(ops,'이 방에 저장',()=>{storeDraft(person,data());rerender('이 방에 저장했어요.');},'primary');
     button(ops,'공용 버전 저장',()=>{
         const value=data(), k=JSON.stringify(value.name);
@@ -301,10 +378,7 @@ async function lore(rev){
     const r=room(), filters=node('div',main,'','wrap');
     for(const v of ['이번 응답','전체','이 채팅','책 관리'])button(filters,v,()=>{view=v;open(5);},v===view?'on':'');
     button(filters,'＋ 추가',()=>editLore(gen.newEntry(),true),'primary');
-    const loading=hint(main,'월드인포를 읽고 있어요…');
-    const all=await getSortedEntries();
-    if(rev!==revision)return;
-    loading.remove();
+
     if(view==='책 관리'){
         const p=box('월드인포 연결');
         hint(p,'기본은 실리태번의 연결 상태를 따라가요. 제외하면 이 방에서 해당 책 전체를 꺼요.');
@@ -324,35 +398,65 @@ async function lore(rev){
         }
         return;
     }
-    const active=r.last||[], entries=r.entries||{};
+    const loading=hint(main,'월드인포를 읽고 있어요…');
+    const active=new Set(gen.lastActive()),entries=r.entries??={};
+    const all=view==='이번 응답'&&!active.size?[]:await getSortedEntries();
+    if(rev!==revision)return;
+    loading.remove();
     const p=box(view==='이번 응답'?'마지막 응답에서 활성화된 항목':view);
-    const list=searchable(p,'책 · 제목 · 키워드 · 본문 검색');
-    let count=0;
-    const seen=new Set();
+    if(settings().tracker===false)hint(p,'추적이 꺼져 있어 마지막으로 추적한 결과가 표시돼요.');
+    const q=input(p);
+    q.placeholder='책 · 제목 · 키워드 · 본문 검색';
+    const list=node('div',p);
+    const seen=new Set(),filtered=[];
     for(const e of all){
         const k=gen.loreId(e);
         if(seen.has(k))continue;
         seen.add(k);
-        const local=e.world===gen.localBook;
-        if(view==='이번 응답'&&!active.includes(k))continue;
-        if(view==='이 채팅'&&!entries[k]&&!local)continue;
-        count++;
+        if(view==='이번 응답'&&!active.has(k))continue;
+        if(view==='이 채팅'&&!entries[k]&&e.world!==gen.localBook)continue;
+        filtered.push(e);
+    }
+    function render(rows,offset=0){
+        list.replaceChildren();
+        const page=row(list);
+        if(offset)button(page,'이전',()=>render(rows,offset-40));
+        flex(page,rows.length ? (offset+1)+'–'+Math.min(offset+40,rows.length)+' / '+rows.length : '표시할 항목이 없어요.');
+        if(rows.length>offset+40)button(page,'다음',()=>render(rows,offset+40));
+        for(const entry of rows.slice(offset,offset+40)){
+        const e={...entry};
+        const k=gen.loreId(e),local=e.world===gen.localBook;
         const block=node('div',list,'','box');
         const title=e.comment||e.key?.join(', ')||'제목 없음';
         block.dataset.search=[title,e.world,e.key,e.content].join(' ');
         node('small',block,e.world+' · '+(e.constant?'상시':e.vectorized?'벡터':'키워드')+(entries[k]?' · 이 방에서 수정':''));
         const line=row(block);
         button(line,title,()=>editLore(e),'grow item');
-        button(line,e.disable?'OFF':'ON',()=>{
+        button(line,e.disable?'OFF':'ON',b=>{
             if(r.excluded?.includes(e.world))throw Error('책 관리에서 제외를 먼저 해제하세요.');
             if(local)r.added.find(x=>gen.loreId(x)===k).disable=!e.disable;
             else (r.entries??={})[k]={...entries[k],disable:!e.disable};
-            save();rerender();
+            e.disable=!e.disable;
+            b.textContent=e.disable?'OFF':'ON';
+            b.className=e.disable?'':'on';
+            if(!local)undo.hidden=false;
+            save();status('이 방에서만 변경했어요.');
         },e.disable?'':'on');
-        if(entries[k])button(line,'↺',()=>{delete entries[k];save();rerender();});
+        const undo=button(line,'↺',()=>{delete r.entries[k];save();rerender();});
+        undo.hidden=!entries[k];
     }
-    if(!count)hint(list,'표시할 항목이 없어요.');
-    if(view==='이번 응답' && active.some(k=>!seen.has(k)))hint(p,'현재 연결되지 않은 항목은 목록에서 빠져요.');
+    }
+    let timer;
+    q.oninput=()=>{
+        clearTimeout(timer);
+        timer=setTimeout(()=>{
+            if(revision!==rev)return;
+            const term=q.value.trim().toLowerCase();
+            render(term?filtered.filter(e=>[e.comment,e.world,e.key,e.content].join(' ').toLowerCase().includes(term)):filtered);
+        },120);
+    };
+    render(filtered);
+    if(view==='이번 응답' && [...active].some(k=>!seen.has(k)))hint(p,'현재 연결되지 않은 항목은 목록에서 빠져요.');
 }
 function editLore(e,fresh=false){
     revision++;
@@ -367,6 +471,18 @@ function editLore(e,fresh=false){
     const depth=input(p,'깊이',e.depth??4);
     depth.type='number';depth.min='0';
     const ops=node('div',p,'','wrap'),r=room(),k=gen.loreId(e);
+    if(!fresh && e.world!==gen.localBook){
+        button(ops,'원본 비교',async b=>{
+            const rev=revision;
+            const book=await ctx().loadWorldInfo(e.world);
+            if(revision!==rev||!b.isConnected)return;
+            const base=book?.entries?.[e.uid];
+            if(!base)throw Error('원본을 찾을 수 없어요.');
+            b.remove();
+            node('label',p,'원본 · '+(base.comment||e.world));
+            node('pre',p,base.content||'');
+        });
+    }
     button(ops,'이 방에 저장',()=>{
         const patch={comment:title.value,key:keys.value.split(',').map(x=>x.trim()).filter(Boolean),constant:mode.value==='상시',
             vectorized:mode.value==='벡터',content:content.value,position:Number(pos.value),depth:Math.max(0,Number(depth.value)||0)};
@@ -383,7 +499,10 @@ function editLore(e,fresh=false){
 function qrList(p,onlyStars=false){
     const api=globalThis.quickReplyApi;
     if(!api)return hint(p,'실리태번 Quick Reply를 켜 주세요.');
-    const s=settings(), sets=api.listSets();
+    const s=settings(), stars=new Set(s.stars);
+    const sets=onlyStars?[...new Set(s.stars.map(k=>JSON.parse(k)[0]))]:api.listSets();
+    const chats=new Set(api.listChatSets());
+    const globalSets=new Set(api.listGlobalSets?.()||[]);
     if(!onlyStars){
         const ops=row(p),name=input(ops);
         name.placeholder='새 세트 이름';
@@ -399,14 +518,20 @@ function qrList(p,onlyStars=false){
         if(!onlyStars){
             const line=row(list);
             flex(line,set);
-            const active=api.listChatSets().includes(set);
+            const active=chats.has(set);
+            if(api.toggleGlobalSet){
+                const shared=globalSets.has(set);
+                button(line,shared?'공용 ON':'공용 OFF',()=>{api.toggleGlobalSet(set);rerender();},shared?'on':'');
+            }
             button(line,active?'이 방 ON':'이 방 OFF',()=>{api.toggleChatSet(set);rerender();},active?'on':'');
             button(line,'＋ QR',()=>editQr(api,set));
         }
-        for(const qr of api.getSetByName?.(set)?.qrList || api.listQuickReplies(set).map(label=>api.getQrByLabel(set,label))){
+        const replies=onlyStars ? s.stars.map(k=>JSON.parse(k)).filter(([n])=>n===set).map(([,id])=>api.getQrByLabel(set,id))
+            : api.getSetByName?.(set)?.qrList || api.listQuickReplies(set).map(label=>api.getQrByLabel(set,label));
+        for(const qr of replies){
             const label=qr?.label;
             if(!qr)continue;
-            const k=JSON.stringify([set,qr.id??label]),star=s.stars.includes(k);
+            const k=JSON.stringify([set,qr.id??label]),star=stars.has(k);
             if(onlyStars&&!star)continue;
             count++;
             const line=row(list);
@@ -443,22 +568,43 @@ function editQr(api,set,qr){
     },'warn');
 }
 function historyPage(){
+    const chat=ctx().chat;
+    const namesById=new Map((promptManager?.serviceSettings?.prompts||[]).map(p=>[p.identifier,p.name]));
     let count=0;
-    for(let i=ctx().chat.length-1;i>=0;i--){
-        const m=ctx().chat[i];
+    function* records(){
+    for(let i=chat.length-1;i>=0;i--){
+        const m=chat[i];
         if(m.is_user)continue;
         for(let n=0;n<Math.max(1,m.swipes?.length||0);n++){
-            const rec=(n===(m.swipe_id??0)?m.extra?.stRemote:null) || m.swipe_info?.[n]?.extra?.stRemote;
+            const rec=gen.recordOf(m,n);
+            if(rec)yield {rec,i,n,m};
+        }
+    }
+    }
+    const iterator=records();
+    let next=iterator.next();
+    function more(){
+        for(let j=0;j<20&&!next.done;j++){
+            const {rec,i,n,m}=next.value;
+            next=iterator.next();
             if(!rec)continue;
             count++;
             const p=box('#'+i+' · 스와이프 '+(n+1)+'　'+rec.model);
             hint(p,[rec.profile,rec.preset,personaNames()[rec.avatar],rec.persona,rec.character].filter(Boolean).join(' · '));
             hint(p,(m.swipes?.[n]||m.mes||'').slice(0,100));
-            const names=Object.entries(rec.toggles||{}).filter(([,v])=>v).map(([id])=>promptManager?.getPromptById(id)?.name||id);
-            details(p,'활성 토글 '+names.length+'개 · 월드인포 '+(rec.active||[]).length+'개',names.join('\n'));
+            const names=Object.entries(rec.toggles||{}).filter(([,v])=>v).map(([id])=>namesById.get(id)||id);
+            details(p,'활성 토글 '+names.length+'개 · 월드인포 '+ (rec.count??rec.active?.length??0)+'개',names.join('\n'));
+            const prev=next.value?.rec;
+            if(prev){
+                const diffs=['model','preset','profile','avatar'].filter(k=>prev[k]!==rec[k]).map(k=>[prev[k],rec[k]].join(' → '));
+                const toggles=Object.keys(rec.toggles||{}).filter(k=>rec.toggles[k]!==prev.toggles?.[k]);
+                if(toggles.length)diffs.push('토글 '+toggles.length+'개 변경');
+                if(diffs.length)hint(p,diffs.join(' · '));
+            }
             button(p,'연결 · 모델 · 프리셋 · 토글 · 페르소나 복원',()=>{
                 if(isGenerating()||!confirm('표시된 생성 조합을 적용할까요? 프로필 본문과 월드인포는 유지돼요.'))return;
                 return enqueue(async valid=>{
+                    sessionBase??=snapshot();managed=true;
                     await restore(rec,valid);
                     if(!valid())return;
                     if(rec.preset===preset())setSwitches(copy(rec.toggles||{}));
@@ -466,7 +612,9 @@ function historyPage(){
                 });
             });
         }
+        if(!next.done)button(main,'이전 기록 더 보기',b=>{b.remove();more();});
     }
+    more();
     if(!count)hint(box('응답별 생성 기록'),'설치 후 생성한 응답과 스와이프가 여기에 표시돼요.');
 }
 function optionsPage(){
@@ -484,9 +632,32 @@ function optionsPage(){
         const visible=!s.hide?.includes(i);
         button(row,name,()=>{s.hide=visible?[...(s.hide||[]),i]:s.hide.filter(x=>x!==i);save();rerender();},visible?'on':'');
     });
+    const alias=box('탑바에 표시할 이름');
+    for(const [id,title,value] of [[1,'모델',model()],[2,'프리셋',preset()]]){
+        if(!value)continue;
+        const k=JSON.stringify([id,value]);
+        const el=input(alias,title+' · '+value,s.aliases?.[k]||'');
+        el.placeholder='원래 이름 사용';
+        el.onchange=()=>{(s.aliases??={})[k]=el.value.trim();save();refreshBar();};
+    }
     const group=box('저장 및 복원');
-    hint(group,'새 방 기본 조합 · '+[s.base?.profile,s.base?.model,s.base?.preset,personaNames()[s.base?.avatar]].filter(Boolean).join(' / '));
-    button(group,'현재 조합을 새 방 기본값으로',()=>{s.base=snapshot();save();rerender('저장했어요.');});
+    for(const [flag,label] of [['history','생성 기록'],['tracker','월드인포 추적']]){
+        const line=node('div',group,'','row');
+        flex(line,label);
+        const on=s[flag]!==false;
+        button(line,on?'ON':'OFF',()=>{s[flag]=!on;save();rerender();},on?'on':'');
+    }
+    hint(group,'기록을 꺼도 기존 기록과 이 방에서 수정한 내용은 유지돼요.');
+    node('label',group,'채팅 전환 시 자동 복원할 항목');
+    const choices=node('div',group,'','wrap');
+    for(const [id,label] of Object.entries({profile:'연결 및 API',model:'모델',preset:'프리셋',avatar:'페르소나'})){
+        const use=!s.ignore?.includes(id);
+        button(choices,label,()=>{s.ignore=use?[...(s.ignore||[]),id]:s.ignore.filter(k=>k!==id);save();rerender();},use?'on':'');
+    }
+    hint(group,'연결 프로필이나 프리셋 자체에 포함된 설정은 함께 바뀔 수 있어요.');
+    hint(group,'새 방 기본 조합 · '+[s.defaultSetup?.profile,s.defaultSetup?.model,s.defaultSetup?.preset,personaNames()[s.defaultSetup?.avatar]].filter(Boolean).join(' / '));
+    button(group,'현재 조합을 새 방 기본값으로',()=>{s.defaultSetup=snapshot();save();rerender('저장했어요.');});
+    if(s.defaultSetup)button(group,'기본 조합 해제',()=>{delete s.defaultSetup;save();rerender();});
     hint(group,'방 설정은 실리태번 확장 설정에 캐릭터와 채팅 파일명으로 구분해 저장해요. 채팅 이름 변경 전에 플레이 세트를 저장해 두세요.');
     button(group,'이 채팅의 리모컨 설정 초기화',()=>{
         if(key()&&confirm('이 방의 토글, 프로필 편집, 전용 월드인포까지 삭제할까요?')){
@@ -544,6 +715,7 @@ function listen(name,fn){
 function escape(e){if(e.key==='Escape'&&!panel.hidden){e.stopPropagation();close();}}
 export function onEnable(){
     if(host)return;
+    barKey=null;sessionBase=null;managed=false;
     host=node('div',document.body);
     host.id='st-remote';
     root=host.attachShadow({mode:'open'});
@@ -564,7 +736,8 @@ export function onEnable(){
     listen('WORLDINFO_ENTRIES_LOADED',gen.applyLore);
     listen('WORLD_INFO_ACTIVATED',gen.activated);
     listen('MESSAGE_RECEIVED',(i,t)=>{gen.received(i,t);refreshBar();});
-    for(const event of ['GENERATION_STOPPED','GENERATION_ENDED','CHAT_COMPLETION_PROMPT_READY','GENERATE_AFTER_COMBINE_PROMPTS'])listen(event,gen.finish);
+    listen('GENERATION_STOPPED',gen.reset);
+    for(const event of ['GENERATION_ENDED','CHAT_COMPLETION_PROMPT_READY','GENERATE_AFTER_COMBINE_PROMPTS'])listen(event,gen.finish);
     for(const event of ['PERSONA_CHANGED','OAI_PRESET_CHANGED_AFTER','CONNECTION_PROFILE_LOADED','SETTINGS_UPDATED','MESSAGE_SWIPED'])listen(event,refreshBar);
     switchRoom();
 }

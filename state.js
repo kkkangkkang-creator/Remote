@@ -10,15 +10,23 @@ export const settings = () => ctx().extensionSettings.stRemote ??= {
     rooms: {}, versions: {}, sets: {}, combos: {}, stars: [], mode: 'both', size: 44,
 };
 export const avatar = () => user_avatar;
-export const card = () => ctx().characters[ctx().characterId];
-export const owner = () => ctx().groupId != null ? 'group:' + ctx().groupId : card()?.avatar;
-export const key = () => ctx().getCurrentChatId() && owner() ? JSON.stringify([owner(),ctx().getCurrentChatId()]) : '';
+export const card = (c=ctx()) => c.characters[c.characterId];
+export const owner = (c=ctx()) => c.groupId != null ? 'group:' + c.groupId : card(c)?.avatar;
+export function key(c=ctx()) {
+    const id=c.getCurrentChatId(), who=owner(c);
+    return id && who ? JSON.stringify([who,id]) : '';
+}
+export function current(c=ctx()) { return c.extensionSettings.stRemote?.rooms[key(c)]; }
 export function room() {
-    if (!key()) return {};
-    return settings().rooms[key()] ??= {};
+    const id=key();
+    return id ? (settings().rooms[id] ??= {}) : {};
 }
 export const preset = () => ctx().getPresetManager()?.getSelectedPresetName() || '';
-export const model = () => SlashCommandParser.commands.model?.callback({quiet:'true'}, '') || '';
+export function model(){
+    const c=ctx();
+    if(c.mainApi==='openai' && c.getChatCompletionModel) return c.getChatCompletionModel() || '';
+    return SlashCommandParser.commands.model?.callback({quiet:'true'}, '') || '';
+}
 export const models = () => SlashCommandParser.commands.model?.unnamedArgumentList?.[0]?.enumProvider?.()?.map(e => e.value).filter(Boolean) || [];
 export const profiles = () => ctx().extensionSettings.connectionManager?.profiles || [];
 export const profile = () => profiles().find(p=>p.id===ctx().extensionSettings.connectionManager.selectedProfile)?.name || '<None>';
@@ -29,7 +37,7 @@ export function order() {
     return ctx().mainApi==='openai' && promptManager?.activeCharacter ? promptManager.getPromptOrderForCharacter(promptManager.activeCharacter) : [];
 }
 export function switches() {
-    return room().toggles?.[presetId()] || {};
+    return current()?.toggles?.[presetId()] || {};
 }
 export function setSwitches(next) {
     (room().toggles ??= {})[presetId()] = next;
@@ -48,7 +56,9 @@ export function snapshot() {
 }
 export function remember() {
     if(!key()) return;
-    room().setup = snapshot();
+    const next=snapshot();
+    if(JSON.stringify(current()?.setup)===JSON.stringify(next))return;
+    room().setup = next;
     save();
 }
 export async function choose(field,value) {
@@ -66,7 +76,8 @@ export async function choose(field,value) {
         if(preset()!==value) throw Error('프리셋 전환을 확인해 주세요.');
     } else if(field==='model') {
         if(!value.trim()) throw Error('모델명을 입력해 주세요.');
-        if(models().length && !models().includes(value) && ctx().chatCompletionSettings?.chat_completion_source!=='custom') throw Error('현재 연결에 없는 모델이에요.');
+        const available=models();
+        if(available.length && !available.includes(value) && ctx().chatCompletionSettings?.chat_completion_source!=='custom') throw Error('현재 연결에 없는 모델이에요.');
         await SlashCommandParser.commands.model.callback({quiet:'true'},value);
         if(model()!==value) throw Error('모델을 적용하지 못했어요.');
     } else if(field==='avatar') {
@@ -77,9 +88,9 @@ export async function choose(field,value) {
 export async function restore(target,valid) {
     if(!target) return;
     const errors=[];
-    for(const field of ['profile','api','preset','model','avatar']) {
+    for(const [field,read] of Object.entries({profile,api:apiName,preset,model,avatar})) {
         if(!valid()) return;
-        if(!target[field] || snapshot()[field]===target[field]) continue;
+        if(!target[field] || read()===target[field]) continue;
         if(field==='model' && target.source!==source()) {
             errors.push('저장된 모델의 API와 현재 연결이 달라요.');
             continue;
@@ -100,7 +111,7 @@ export function original(person) {
     return Object.fromEntries(Object.keys(fields).map(k=>[k,card()?.[k] ?? card()?.data?.[k] ?? '']));
 }
 export function draft(person) {
-    return room().edits?.[subject(person)] || {values:{},note:'',name:''};
+    return current()?.edits?.[subject(person)] || {values:{},note:'',name:''};
 }
 export function effective(person) {
     const edit=draft(person);
@@ -112,8 +123,16 @@ export function storeDraft(person,value) {
     (room().edits ??= {})[subject(person)] = copy(value);
     save();
 }
+// Validate live toggle values on every send, but reuse the snapshot if nothing changed.
+let previous, previousLength;
 export function stamp() {
-    const override=switches();
-    return {...snapshot(),persona:draft(true).name,character:draft(false).name,
-        toggles:Object.fromEntries(order().map(e=>[e.identifier,override[e.identifier]??!!e.enabled]))};
+    const override=switches(), rows=order();
+    const info={...snapshot(),persona:draft(true).name,character:draft(false).name};
+    const enabled=e=>override[e.identifier]??!!e.enabled;
+    if(previous && rows.length===previousLength &&
+        Object.keys(info).every(k=>info[k]===previous[k]) &&
+        rows.every(e=>previous.toggles[e.identifier]===enabled(e)))return previous;
+    previousLength=rows.length;
+    previous={...info,toggles:Object.fromEntries(rows.map(e=>[e.identifier,enabled(e)]))};
+    return previous;
 }

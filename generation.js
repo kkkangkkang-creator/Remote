@@ -1,6 +1,6 @@
 import {promptManager} from '../../../openai.js';
 import {newWorldInfoEntryTemplate} from '../../../world-info.js';
-import {ctx, key, room, draft, effective, switches, stamp, save, card} from './state.js';
+import {ctx, key, draft, effective, switches, stamp, current, settings, card} from './state.js';
 
 export const loreId = e => JSON.stringify([e.world,e.uid]);
 export const localBook='Remote · 이 채팅';
@@ -8,38 +8,47 @@ export const newEntry = () => ({...structuredClone(newWorldInfoEntryTemplate),wo
     uid:Date.now(),constant:true,disable:false,comment:'',content:'',key:[]});
 
 export async function applyLore(groups) {
-    const id=key();
-    if(!id) return;
-    const {books=[],excluded=[],entries={},added=[]}=room();
-    const seen=new Set(Object.values(groups).flat().map(loreId));
-    for(const name of books) {
-        if(!ctx().getWorldInfoNames().includes(name)) continue;
-        const book=await ctx().loadWorldInfo(name);
-        if(key()!==id) return;
-        for(const entry of Object.values(book?.entries || {})) {
-            const row={...entry,world:name};
-            if(!seen.has(loreId(row))) groups.chatLore.push(row);
+    const r=current();
+    if(!r) return;
+    const {books=[],excluded=[],entries,added=[]}=r;
+    const patches=entries && Object.keys(entries).length;
+    if(!books.length && !excluded.length && !patches && !added.length)return;
+    if(books.length) {
+        const id=key(), names=new Set(ctx().getWorldInfoNames());
+        const linked=new Set();
+        for(const list of Object.values(groups)) for(const e of list) linked.add(e.world);
+        for(const name of books) {
+            if(!names.has(name)||linked.has(name)||excluded.includes(name)) continue;
+            const book=await ctx().loadWorldInfo(name);
+            if(key()!==id) return;
+            for(const entry of Object.values(book?.entries || {})) groups.chatLore.push({...entry,world:name});
         }
     }
-    groups.chatLore.push(...structuredClone(added));
+    if(added.length) groups.chatLore.push(...structuredClone(added));
+    if(!patches && !excluded.length)return;
+    const disabled=new Set(excluded), byBook=new Map();
+    if(patches)for(const [id,patch] of Object.entries(entries)){
+        const [book,uid]=JSON.parse(id);
+        if(!byBook.has(book))byBook.set(book,new Map());
+        byBook.get(book).set(uid,patch);
+    }
     for(const list of Object.values(groups)) {
-        if(!Array.isArray(list)) continue;
         for(let i=0;i<list.length;i++) {
-            const e=list[i], patch=entries[loreId(e)];
-            if(patch || excluded.includes(e.world)) list[i]={...e,...patch,disable:excluded.includes(e.world)|| (patch?.disable??e.disable)};
+            const e=list[i], patch=byBook.get(e.world)?.get(e.uid);
+            if(patch || disabled.has(e.world)) list[i]={...e,...patch,disable:disabled.has(e.world)|| (patch?.disable??e.disable)};
         }
     }
 }
 
 // Substitute a transient card during field resolution. Never edit the saved card object.
-let release=()=>{}, unhook=()=>{}, timer, pending;
+let release=()=>{}, unhook=()=>{}, timer, pending, injected=false;
 export function releaseCard(){ release(); release=()=>{}; }
 export function finish() {
     clearTimeout(timer);
     releaseCard();
     unhook();
     unhook=()=>{};
-    ctx().setExtensionPrompt('stRemotePersona','',0,0);
+    if(injected){ctx().setExtensionPrompt('stRemotePersona','',0,0); injected=false;}
 }
 export function reset() { finish(); pending=null; }
 function substituteCard() {
@@ -52,16 +61,19 @@ function substituteCard() {
 }
 function hookPromptManager(pm,person,overrides) {
     const order=pm.getPromptOrderForCharacter, prepare=pm.preparePrompt;
+    let prior, result;
     function filtered(...args) {
         const list=order.apply(this,args);
-        return list.map(e=>Object.hasOwn(overrides,e.identifier)?{...e,enabled:overrides[e.identifier]}:e);
+        if(list===prior)return result;
+        prior=list;
+        return result=list.map(e=>Object.hasOwn(overrides,e.identifier)?{...e,enabled:overrides[e.identifier]}:e);
     }
     function replace(p,...args) {
         if(p.identifier==='personaDescription' && person!==undefined) p={...p,content:person};
         return prepare.call(this,p,...args);
     }
-    pm.getPromptOrderForCharacter=filtered;
-    pm.preparePrompt=replace;
+    if(Object.keys(overrides).length)pm.getPromptOrderForCharacter=filtered;
+    if(person!==undefined)pm.preparePrompt=replace;
     unhook=()=>{
         if(pm.getPromptOrderForCharacter===filtered) pm.getPromptOrderForCharacter=order;
         if(pm.preparePrompt===replace) pm.preparePrompt=prepare;
@@ -69,31 +81,69 @@ function hookPromptManager(pm,person,overrides) {
 }
 export function start(type,options,dry) {
     finish();
-    if(!key()) return;
-    if(!dry && !['quiet','impersonate'].includes(type)) pending={id:key(),config:stamp(),active:[]};
+    const c=ctx(), id=key(c);
+    if(!id) return;
+    const r=current(c), s=settings();
+    if(!dry)pending=['quiet','impersonate'].includes(type)|| (s.history===false && s.tracker===false) ? null :
+        {id,config:s.history===false?null:stamp(),active:s.tracker===false?null:[]};
+    if(!r?.edits && !r?.toggles)return;
     const p=ctx().powerUserSettings, edit=draft(true);
     const cc=ctx().mainApi==='openai' && promptManager;
     let person;
     if(edit.note || 'description' in edit.values) {
         const full=effective(true).description;
         if(cc && Number(p.persona_description_position)===0 && p.persona_description) person=full;
-        else ctx().setExtensionPrompt('stRemotePersona',p.persona_description?edit.note:full,0,0,true);
+        else {injected=true;ctx().setExtensionPrompt('stRemotePersona',p.persona_description?edit.note:full,0,0,true);}
     }
-    if(cc && (person!==undefined || Object.keys(switches()).length)) hookPromptManager(cc,person,switches());
+    const overrides=switches();
+    if(cc && (person!==undefined || Object.keys(overrides).length)) hookPromptManager(cc,person,overrides);
     substituteCard();
     timer=setTimeout(finish,60000);
 }
 export function activated(rows) {
-    if(pending?.id===key()) pending.active=rows.map(loreId);
+    if(pending?.active && pending.id===key()) pending.active=rows.map(loreId);
+}
+// Store each distinct preset combination once per chat, even across swipes.
+// Only the most recent activation list is needed by the tracker.
+const indices=new WeakMap();
+function intern(pool,config){
+    let cache=indices.get(pool);
+    if(!cache){
+        cache={index:new Map(),last:null};
+        indices.set(pool,cache);
+        // Bound work on the first response after opening a long chat.
+        for(let i=Math.max(0,pool.length-64);i<pool.length;i++)cache.index.set(JSON.stringify(pool[i]),i);
+    }
+    if(config===cache.last)return cache.ref;
+    const signature=JSON.stringify(config);
+    if(!cache.index.has(signature)){
+        cache.index.set(signature,pool.length);
+        pool.push(config);
+    }
+    cache.last=config;
+    cache.ref=cache.index.get(signature);
+    return cache.ref;
+}
+export function lastActive(){
+    return ctx().chatMetadata?.stRemote?.last ?? current()?.last ?? [];
+}
+export function recordOf(msg,n){
+    const data=(n===(msg.swipe_id??0)?msg.extra?.stRemote:null) || msg.swipe_info?.[n]?.extra?.stRemote;
+    if(!data || data.ref===undefined)return data;
+    const config=ctx().chatMetadata?.stRemote?.pool?.[data.ref];
+    return config ? {...config,count:data.count} : null;
 }
 export function received(index,type) {
-    const msg=ctx().chat[index];
-    if(!msg || msg.is_user || msg.is_system || type==='first_message' || !pending || pending.id!==key()) return;
+    if(!pending)return;
+    const c=ctx(),msg=c.chat[index];
+    if(!msg || msg.is_user || msg.is_system || type==='first_message' || pending.id!==key(c))return;
+    const {config,active}=pending;
+    pending=null;
+    const meta=c.chatMetadata ? (c.chatMetadata.stRemote??={}) : null;
+    if(active && meta)meta.last=active;
+    if(!config)return;
     const swipe=msg.swipe_id??0;
-    const record={...pending.config,active:pending.active};
+    const record=meta?{ref:intern(meta.pool??=[],config),count:active?.length}: {...config,active};
     (msg.extra??={}).stRemote=record;
     if(msg.swipe_info?.[swipe]) (msg.swipe_info[swipe].extra??={}).stRemote=record;
-    room().last=record.active;
-    save();
-    pending=null;
 }
