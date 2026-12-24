@@ -1,0 +1,17 @@
+{
+    "display_name": "Remote · 채팅 리모컨",
+    "loading_order": 120,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "author": "kkkangkkang-creator",
+    "version": "0.1.0",
+    "homePage": "https://github.com/kkkangkkang-creator/Remote",
+    "auto_update": false,
+    "generate_interceptor": "remoteReleaseCard",
+    "hooks": {
+        "enable": "onEnable",
+        "disable": "onDisable",
+        "delete": "onDisable"
+    }
+}
