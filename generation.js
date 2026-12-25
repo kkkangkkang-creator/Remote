@@ -1,10 +1,17 @@
 import {promptManager} from '../../../openai.js';
-import {newWorldInfoEntryTemplate} from '../../../world-info.js';
+import * as worldInfo from '../../../world-info.js';
 import {ctx, key, draft, effective, switches, stamp, current, settings, card} from './state.js';
 
 export const loreId = e => JSON.stringify([e.world,e.uid]);
-export const localBook='Remote · 이 채팅';
-export const newEntry = () => ({...structuredClone(newWorldInfoEntryTemplate),world:localBook,
+// A slash cannot occur in a SillyTavern filename. Only room.added supplies this book.
+// Older rooms store a display name in each row, so assign the virtual ID on the copy.
+export const localBook='Remote / 이 방 전용';
+export const bookNames=()=>ctx().getWorldInfoNames?.()??worldInfo.world_names??[];
+export async function readBook(name){
+    const book=await ctx().loadWorldInfo(name);
+    return Object.values(book?.entries||{}).map(entry=>({...entry,world:name}));
+}
+export const newEntry = () => ({...structuredClone(worldInfo.newWorldInfoEntryTemplate),world:localBook,
     uid:Date.now(),constant:true,disable:false,comment:'',content:'',key:[]});
 
 export async function applyLore(groups) {
@@ -14,17 +21,20 @@ export async function applyLore(groups) {
     const patches=entries && Object.keys(entries).length;
     if(!books.length && !excluded.length && !patches && !added.length)return;
     if(books.length) {
-        const id=key(), names=new Set(ctx().getWorldInfoNames());
+        const id=key(), names=new Set(bookNames());
         const linked=new Set();
         for(const list of Object.values(groups)) for(const e of list) linked.add(e.world);
         for(const name of books) {
             if(!names.has(name)||linked.has(name)||excluded.includes(name)) continue;
-            const book=await ctx().loadWorldInfo(name);
+            const rows=await readBook(name);
             if(key()!==id) return;
-            for(const entry of Object.values(book?.entries || {})) groups.chatLore.push({...entry,world:name});
+            for(const entry of rows)groups.chatLore.push(entry);
         }
     }
-    if(added.length) groups.chatLore.push(...structuredClone(added));
+    if(added.length)for(const entry of structuredClone(added)){
+        entry.world=localBook;
+        groups.chatLore.push(entry);
+    }
     if(!patches && !excluded.length)return;
     const disabled=new Set(excluded), byBook=new Map();
     if(patches)for(const [id,patch] of Object.entries(entries)){
@@ -41,7 +51,7 @@ export async function applyLore(groups) {
 }
 
 // Substitute a transient card during field resolution. Never edit the saved card object.
-let release=()=>{}, unhook=()=>{}, timer, pending, injected=false;
+let release=()=>{}, unhook=()=>{}, timer, pending, scanning=false, injected=false;
 export function releaseCard(){ release(); release=()=>{}; }
 export function finish() {
     clearTimeout(timer);
@@ -50,7 +60,7 @@ export function finish() {
     unhook=()=>{};
     if(injected){ctx().setExtensionPrompt('stRemotePersona','',0,0); injected=false;}
 }
-export function reset() { finish(); pending=null; }
+export function reset() { finish(); pending=null; scanning=false; }
 function substituteCard() {
     const c=ctx(), base=card(), edit=draft(false);
     if(!base || c.groupId!=null || (!edit.note && !Object.hasOwn(edit.values||{},'description'))) return;
@@ -84,8 +94,17 @@ export function start(type,options,dry) {
     const c=ctx(), id=key(c);
     if(!id) return;
     const r=current(c), s=settings();
-    if(!dry)pending=['quiet','impersonate'].includes(type)|| (s.history===false && s.tracker===false) ? null :
-        {id,config:s.history===false?null:stamp(),active:s.tracker===false?null:[]};
+    if(!dry){
+        scanning=!['quiet','impersonate'].includes(type);
+        if(scanning){
+            pending=s.history===false&&s.tracker===false?null:{id,config:null,track:s.tracker!==false,active:null};
+            // An unavailable preset/model must not prevent tracking World Info.
+            if(s.history!==false){
+                try{pending.config=stamp();}
+                catch(e){console.warn('[Remote] 생성 설정을 읽지 못해 이번 기록을 건너뛰었어.',e);}
+            }
+        }
+    }
     if(!r?.edits && !r?.toggles)return;
     const p=ctx().powerUserSettings, edit=draft(true);
     const cc=ctx().mainApi==='openai' && promptManager;
@@ -100,8 +119,34 @@ export function start(type,options,dry) {
     substituteCard();
     timer=setTimeout(finish,60000);
 }
-export function activated(rows) {
-    if(pending?.active && pending.id===key()) pending.active=rows.map(loreId);
+// Publish on activation, before streaming finishes. SillyTavern emits no
+// WORLD_INFO_ACTIVATED for zero hits, so finalize that case at prompt delivery.
+function publish(rows){
+    const ids=new Set();
+    for(const e of rows)if(e?.world!=null&&e.uid!=null)ids.add(loreId(e));
+    pending.active=[...ids];
+    delete pending.scanned;
+    const c=ctx();
+    if(c.chatMetadata)(c.chatMetadata.stRemote??={}).last=pending.active;
+    else if(current(c))current(c).last=pending.active;
+    return true;
+}
+function tracking(){
+    return scanning&&pending?.track&&pending.id===key();
+}
+export function scanned(payload){
+    // Retain only a reference to the cumulative map until the final activation.
+    if(tracking()&&!pending.active)pending.scanned=payload?.activated?.entries;
+}
+export function activated(rows){
+    const values=rows?.values?.();
+    if(tracking()&&values)return publish(values);
+}
+export function promptReady(data,dry){
+    if(dry||!scanning)return;
+    const changed=tracking()&&!pending.active&&publish(pending.scanned?.values?.()||[]);
+    scanning=false;
+    return changed;
 }
 // Store each distinct preset combination once per chat, even across swipes.
 // Only the most recent activation list is needed by the tracker.
@@ -136,14 +181,16 @@ export function recordOf(msg,n){
 export function received(index,type) {
     if(!pending)return;
     const c=ctx(),msg=c.chat[index];
-    if(!msg || msg.is_user || msg.is_system || type==='first_message' || pending.id!==key(c))return;
+    if(!msg || msg.is_user || msg.is_system || ['first_message','quiet','impersonate'].includes(type) || pending.id!==key(c))return;
+    if(pending.track&&!pending.active)publish(pending.scanned?.values?.()||[]);
     const {config,active}=pending;
-    pending=null;
+    pending=null;scanning=false;
     const meta=c.chatMetadata ? (c.chatMetadata.stRemote??={}) : null;
     if(active && meta)meta.last=active;
-    if(!config)return;
+    if(!config)return !!active;
     const swipe=msg.swipe_id??0;
     const record=meta?{ref:intern(meta.pool??=[],config),count:active?.length}: {...config,active};
     (msg.extra??={}).stRemote=record;
     if(msg.swipe_info?.[swipe]) (msg.swipe_info[swipe].extra??={}).stRemote=record;
+    return true;
 }

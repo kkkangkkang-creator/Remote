@@ -58,6 +58,45 @@ export async function avatarFiles(force=false){
     try{return await avatarRequest;}
     finally{if(epoch===avatarEpoch)avatarRequest=null;}
 }
+// Reconcile only when the cleanup view is open. Never edit historical messages,
+// other extensions, or files. The caller checks the live avatar list again on delete.
+export function missingPersonas(files){
+    const c=ctx(),p=c.powerUserSettings,s=settings(),missing=new Map();
+    if(!files?.size||!files.has(avatar()))return missing;
+    function add(id,kind,remove){
+        if(typeof id!=='string'||!id||files.has(id)||id===avatar())return;
+        if(!missing.has(id))missing.set(id,{fields:new Map(),actions:[]});
+        const {fields,actions}=missing.get(id);
+        fields.set(kind,(fields.get(kind)||0)+1);
+        actions.push(remove);
+    }
+    for(const [field,label] of [['personas','이름'],['persona_descriptions','설명·연결 정보']]){
+        for(const id of Object.keys(p[field]||{}))add(id,label,()=>delete p[field][id]);
+    }
+    add(p.default_persona,'기본 페르소나 지정',()=>{p.default_persona=null;});
+    add(c.chatMetadata?.persona,'현재 채팅 잠금',()=>{
+        delete c.chatMetadata.persona;
+        c.saveMetadataDebounced?.();
+    });
+    function collect(obj,kind,label){
+        for(const key of Object.keys(obj||{})){
+            let pair;
+            try{pair=JSON.parse(key);}catch{continue;}
+            if(Array.isArray(pair)&&pair[0]===kind)add(pair[1],label,()=>delete obj[key]);
+        }
+    }
+    collect(s.versions,'persona','Remote 공용 버전');
+    collect(s.pins,'avatar','즐겨찾기');
+    for(const id of s.hiddenAvatars||[])add(id,'숨김',()=>{s.hiddenAvatars=s.hiddenAvatars.filter(x=>x!==id);});
+    add(s.defaultSetup?.avatar,'새 방 기본값',()=>delete s.defaultSetup.avatar);
+    for(const group of [s.rooms,s.sets]){
+        for(const item of Object.values(group)){
+            collect(item?.edits,'persona','방·세트 설명');
+            add(item?.setup?.avatar,'방·세트 지정',()=>delete item.setup.avatar);
+        }
+    }
+    return missing;
+}
 export const source = () => ctx().mainApi + '/' + (ctx().mainApi==='openai' ? ctx().chatCompletionSettings.chat_completion_source : ctx().textCompletionSettings?.type || '');
 export const presetId = () => JSON.stringify([ctx().mainApi,preset()]);
 export function order() {
