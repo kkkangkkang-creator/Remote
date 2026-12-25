@@ -1,6 +1,6 @@
 import {CONNECT_API_MAP} from '../../../slash-commands.js';
 import { promptManager } from '../../../openai.js';
-import { user_avatar, setUserAvatar } from '../../../personas.js';
+import * as personas from '../../../personas.js';
 import { SlashCommandParser } from '../../../slash-commands/SlashCommandParser.js';
 
 export const ctx = () => SillyTavern.getContext();
@@ -13,7 +13,7 @@ export function settings() {
     if(!Number.isFinite(s.size)||s.size<30||s.size>72)s.size=44;
     return s;
 }
-export const avatar = () => user_avatar;
+export const avatar = () => personas.user_avatar;
 export const card = (c=ctx()) => c.characters[c.characterId];
 export const owner = (c=ctx()) => c.groupId != null ? 'group:' + c.groupId : card(c)?.avatar;
 export function key(c=ctx()) {
@@ -35,6 +35,29 @@ export const models = () => SlashCommandParser.commands.model?.unnamedArgumentLi
 export const profiles = () => ctx().extensionSettings.connectionManager?.profiles || [];
 export const profile = () => profiles().find(p=>p.id===ctx().extensionSettings.connectionManager.selectedProfile)?.name || '<None>';
 export const personaNames = () => ctx().powerUserSettings.personas || {};
+// Reconcile stale power-user records with the actual files, without modifying either.
+let avatarCache=null,avatarRequest,avatarEpoch=0;
+export function invalidateAvatars(){
+    avatarEpoch++;avatarCache=null;avatarRequest=null;
+}
+export function listedAvatar(id){
+    return Object.hasOwn(personaNames(),id)&&(!avatarCache||avatarCache.ids.has(id));
+}
+export async function avatarFiles(force=false){
+    if(avatarRequest)return avatarRequest;
+    if(!force&&avatarCache&&Date.now()-avatarCache.time<30000)return avatarCache.ids;
+    const epoch=avatarEpoch;
+    avatarRequest=(async()=>{
+        try{
+            const ids=await personas.getUserAvatars(false);
+            if(epoch!==avatarEpoch||!Array.isArray(ids)||!ids.every(id=>typeof id==='string'))return null;
+            avatarCache={ids:new Set(ids),time:Date.now()};
+            return avatarCache.ids;
+        }catch{return null;}
+    })();
+    try{return await avatarRequest;}
+    finally{if(epoch===avatarEpoch)avatarRequest=null;}
+}
 export const source = () => ctx().mainApi + '/' + (ctx().mainApi==='openai' ? ctx().chatCompletionSettings.chat_completion_source : ctx().textCompletionSettings?.type || '');
 export const presetId = () => JSON.stringify([ctx().mainApi,preset()]);
 export function order() {
@@ -65,7 +88,7 @@ export function remember() {
     room().setup = next;
     save();
 }
-export async function choose(field,value) {
+export async function choose(field,value,valid=()=>true) {
     if(field==='profile') {
         if(value!=='<None>' && !profiles().some(p=>p.name===value)) throw Error('연결 프로필을 찾을 수 없어요.');
         await SlashCommandParser.commands.profile.callback({await:'true', timeout:'1500'},value);
@@ -85,8 +108,10 @@ export async function choose(field,value) {
         await SlashCommandParser.commands.model.callback({quiet:'true'},value);
         if(model()!==value) throw Error('모델을 적용하지 못했어요.');
     } else if(field==='avatar') {
-        if(!Object.hasOwn(personaNames(),value)) throw Error('페르소나를 찾을 수 없어요.');
-        await setUserAvatar(value,{toastPersonaNameChange:false});
+        const files=await avatarFiles();
+        if(!valid())return;
+        if((files&&!files.has(value))||!listedAvatar(value)) throw Error('페르소나를 찾을 수 없어요.');
+        await personas.setUserAvatar(value,{toastPersonaNameChange:false});
     }
 }
 export async function restore(target,valid) {
@@ -99,32 +124,55 @@ export async function restore(target,valid) {
             errors.push('저장된 모델의 API와 현재 연결이 달라요.');
             continue;
         }
-        try { await choose(field,target[field]); }
+        try { await choose(field,target[field],valid); }
         catch(e) { errors.push(e.message); }
     }
     if(valid() && errors.length) throw Error(errors.join(' '));
 }
 
-export const fields = {
-    description:'설명', personality:'성격', scenario:'시나리오', mes_example:'대화 예시',
-    system_prompt:'메인 프롬프트', post_history_instructions:'히스토리 이후 지침',
-};
 export const subject = person => JSON.stringify([person?'persona':'card',person?avatar():owner()]);
 export function original(person) {
     if(person) return {description:ctx().powerUserSettings.persona_description || ''};
-    return Object.fromEntries(Object.keys(fields).map(k=>[k,card()?.[k] ?? card()?.data?.[k] ?? '']));
+    return {description:card()?.description??card()?.data?.description??''};
+}
+// Read other extensions' data in place. Store a snapshot only when the user picks a version.
+export function externalVersions(person){
+    const result=[];
+    function collect(source,items){
+        if(!Array.isArray(items))return;
+        for(const [i,item] of items.entries()){
+            const text=typeof item==='string'?item:person?item?.text:item?.content??item?.description;
+            if(typeof text!=='string')continue;
+            const name=String((person?item?.name:item?.title)||'').trim()||'버전 '+(i+1);
+            if(!result.some(v=>v.name===name&&v.description===text))result.push({source,name,description:text});
+        }
+    }
+    if(person)collect('TopSlideBar',ctx().extensionSettings.topSlideBar?.personaVariants?.[avatar()]);
+    else{
+        const ext=card()?.data?.extensions;
+        collect('Alternate Fields',ext?.alternate_fields?.alt_descriptions);
+        collect('Alternate Fields',ext?.alternate_descriptions);
+    }
+    return result;
 }
 export function draft(person) {
     return current()?.edits?.[subject(person)] || {values:{},note:'',name:''};
 }
 export function effective(person) {
     const edit=draft(person);
-    const data={...original(person),...edit.values};
+    // Older drafts may have additional fields. Only the description belongs to Remote now.
+    const data={description:edit.values?.description??original(person).description};
     data.description=[data.description,edit.note].filter(Boolean).join('\n\n');
     return data;
 }
 export function storeDraft(person,value) {
-    (room().edits ??= {})[subject(person)] = copy(value);
+    const edits=room().edits??={},id=subject(person);
+    const next=copy(value);
+    if(!person&&edits[id]?.values){
+        const {description,...retired}=edits[id].values;
+        next.values={...retired,...next.values};
+    }
+    edits[id]=next;
     save();
 }
 // Validate live toggle values on every send, but reuse the snapshot if nothing changed.

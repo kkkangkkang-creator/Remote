@@ -53,7 +53,7 @@ export function finish() {
 export function reset() { finish(); pending=null; }
 function substituteCard() {
     const c=ctx(), base=card(), edit=draft(false);
-    if(!base || c.groupId!=null || (!edit.note && !Object.keys(edit.values).length)) return;
+    if(!base || c.groupId!=null || (!edit.note && !Object.hasOwn(edit.values||{},'description'))) return;
     const data=effective(false), index=c.characterId;
     const temp={...base,...data,data:{...base.data,...data}};
     c.characters[index]=temp;
