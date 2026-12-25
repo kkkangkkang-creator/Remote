@@ -28,10 +28,48 @@ function status(text,error=false){
     foot.className=error?'error':'';
     foot.textContent=text;
 }
+// Keep the last failure in memory. Never include user content in copied diagnostics.
+let lastError='없음',lastInput='없음',barButtons=[];
+function record(stage,e){
+    const type=e instanceof TypeError?'TypeError':e instanceof ReferenceError?'ReferenceError':'Error';
+    lastError=stage+' · '+type;
+}
+function readUI(stage,read,fallback=''){
+    try{return read()??fallback;}
+    catch(e){record(stage,e);return fallback;}
+}
 function fail(e){
+    record(tabs[tab]+' 조작',e);
     console.warn('[Remote]',e);
-    status(e.message,true);
-    if(panel?.hidden) globalThis.toastr?.warning(e.message,'Remote');
+    const message=e?.message||'작업을 완료하지 못했어.';
+    status(message,true);
+    if(panel?.hidden||!foot)globalThis.toastr?.warning(message,'Remote');
+}
+function diagnostics(parent){
+    const d=node('details',parent);
+    node('summary',d,'리모컨 진단');
+    const report=node('pre',d);
+    function update(){
+        const c=readUI('연동',ctx,{});
+        const available=fn=>typeof fn==='function'?'있음':'없음';
+        const rect=panel.getBoundingClientRect();
+        report.textContent=[
+            'Remote 0.2.1', '최근 입력 · '+lastInput,
+            '패널 · '+tabs[tab]+' '+Math.round(rect.width)+'×'+Math.round(rect.height),
+            '플로팅 · '+(fab.hidden?'숨김':'표시'),
+            '채팅 조회 · '+available(c.getCurrentChatId),
+            '모델 조회 · '+available(c.getChatCompletionModel),
+            '프리셋 조회 · '+available(c.getPresetManager),
+            'QR · '+available(globalThis.quickReplyApi?.listChatSets),
+            '최근 오류 · '+lastError,
+        ].join('\n');
+    }
+    d.ontoggle=()=>{if(d.isConnected&&d.open)update();};
+    button(d,'진단 결과 복사',async()=>{
+        update();
+        try{await navigator.clipboard.writeText(report.textContent);status('진단 결과를 복사했어.');}
+        catch{status('복사가 제한돼 있어. 위 내용을 직접 선택해 줘.',true);}
+    });
 }
 function button(p,t,fn,cls=''){
     const b=node('button',p,t,cls);
@@ -76,9 +114,10 @@ function rerender(message){
     const y=main.scrollTop;
     draw();
     main.scrollTop=y;
-    if(message)status(message);
+    if(message && foot.className!=='error')status(message);
 }
-function open(i){
+function open(i,source='패널'){
+    lastInput=source+' · '+tabs[i];
     tab=i;
     panel.hidden=false;
     draw();
@@ -89,7 +128,7 @@ function close(){
     panel.replaceChildren(); main=foot=null;
     refreshBar();
 }
-let barKey, sessionBase, managed=false;
+let sessionBase, managed=false;
 function signature(){ return JSON.stringify([ctx().mainApi,ctx().chatCompletionSettings?.chat_completion_source,model()]); }
 function favorite(line,kind,id,label){
     const s=settings(), key=JSON.stringify([kind,id]), pinned=s.pins?.[key];
@@ -99,11 +138,18 @@ function favorite(line,kind,id,label){
         save();rerender();
     },'star').title='홈에 고정';
 }
+function savedPair(id){
+    const pair=readUI('저장 항목',()=>JSON.parse(id));
+    return Array.isArray(pair)&&pair.length===2?pair:[];
+}
 function shortcuts(p){
-    const currentOrder=new Map(order().map(e=>[e.identifier,e.enabled])), overrides=switches();
+    let currentOrder,overrides;
     for(const [key,label] of Object.entries(settings().pins||{})){
-        const [kind,id]=JSON.parse(key);
+        const [kind,id]=savedPair(key);
+        if(!['toggle','model','avatar','preset'].includes(kind))continue;
         if(kind==='toggle'){
+            currentOrder??=new Map(order().map(e=>[e.identifier,e.enabled]));
+            overrides??=switches();
             const [group,k]=id;
             if(group!==presetId()||!currentOrder.has(k))continue;
             const line=row(p),on=overrides[k]??currentOrder.get(k);
@@ -121,26 +167,38 @@ function shortcuts(p){
 }
 
 const title=()=>ctx().getCurrentChatId()||'채팅을 선택해 주세요';
+function buildBar(){
+    barButtons=tabs.map((label,i)=>{
+        const b=button(bar,'',()=>open(i,'탑바'));
+        b.setAttribute('aria-label',label);
+        return b;
+    });
+    button(bar,'⌃',()=>{settings().fold=true;refreshBar();save();}).setAttribute('aria-label','접기');
+}
 function refreshBar(){
-    if(!host) return;
+    if(!host)return;
     const s=settings();
-    host.style.setProperty('--top',(s.top??44)+'px');
+    const top=Number.isFinite(s.top)?Math.max(0,Math.min(s.top,150)):44;
+    host.style.setProperty('--top',top+'px');
     fab.hidden=s.mode==='bar';
     fab.style.width=fab.style.height=s.size+'px';
-    bar.hidden=s.mode==='float'||!!s.fold;
-    fold.hidden=s.mode==='float'||!s.fold;
+    const folded=!!s.fold;
+    bar.hidden=s.mode==='float'||folded;
+    fold.hidden=s.mode==='float'||!folded;
     if(bar.hidden)return;
     const display=(id,name)=>s.aliases?.[JSON.stringify([id,name])]||name;
-    const items=['☰',display(1,model())||'모델',display(2,preset())||'프리셋',ctx().name1||'페르소나','캐릭터','책 '+(gen.lastActive().length||0),'QR','기록','⚙'];
-    const next=JSON.stringify([items,s.hide,panel.hidden?-1:tab]);
-    if(next===barKey)return;
-    barKey=next;
-    bar.replaceChildren();
-    items.forEach((t,i)=>{
-        if((s.hide||[]).includes(i) && i!==0) return;
-        button(bar,t,()=>open(i),!panel.hidden&&i===tab?'on':'').title=tabs[i]+' · '+t;
+    const items=['☰',display(1,readUI('모델',model))||'모델',display(2,readUI('프리셋',preset))||'프리셋',
+        readUI('페르소나',()=>ctx().name1)||'페르소나','캐릭터','책 '+readUI('월드인포',()=>gen.lastActive().length,0),'QR','기록','⚙'];
+    barButtons.forEach((b,i)=>{
+        const hidden=i!==0 && Array.isArray(s.hide) && s.hide.includes(i);
+        if(b.hidden!==hidden)b.hidden=hidden;
+        const label=String(items[i]);
+        if(b.textContent!==label){
+            b.textContent=label;
+            b.title=tabs[i]+' · '+label;
+        }
+        b.classList.toggle('on',!panel.hidden&&i===tab);
     });
-    button(bar,'⌃',()=>{s.fold=true;save();refreshBar();});
 }
 function enqueue(work) {
     const run=epoch,id=key();
@@ -177,13 +235,16 @@ function switchRoom(){
     gen.reset();
     if(!host)return;
     close();
-    if(!key())return;
+    if(!readUI('채팅 조회',key))return;
     const s=settings(),r=current();
     if(r?.manual){managed=false;return;}
     const target=r?.setup || s.defaultSetup || (managed?sessionBase:null);
     managed=!!r?.setup;
     if(!target)return;
-    sessionBase??=snapshot();
+    if(!sessionBase){
+        sessionBase=readUI('복원 전 설정',snapshot,null);
+        if(!sessionBase)return;
+    }
     const desired={...target};
     if(!r?.setup)desired.avatar=ctx().chatMetadata?.persona||target.avatar;
     for(const field of s.ignore||[])delete desired[field];
@@ -195,10 +256,13 @@ function switchRoom(){
 }
 function home(){
     const p=box('이 채팅의 설정');
-    for(const [i,t] of [[1,(profile()==='<None>'?'기본 연결':profile())+' · '+model()],[2,preset()+' · 토글 '+Object.keys(switches()).length+'개 지정'],
+    const connection=readUI('연결',profile);
+    for(const [i,t] of [
+        [1,(!connection||connection==='<None>'?'기본 연결':connection)+' · '+(readUI('모델',model)||'모델')],
+        [2,readUI('프리셋',()=>preset()+' · 토글 '+Object.keys(switches()).length+'개 지정','프리셋 확인 필요')],
         [3,ctx().name1+' · '+(draft(true).name||'기본')],[4,draft(false).name||card()?.name||'기본'],
         [5,'활성 '+(gen.lastActive().length||0)+' · 수정 '+Object.keys(room().entries||{}).length+' · 추가 '+(room().added?.length||0)],
-        [6,(globalThis.quickReplyApi?.listChatSets()||[]).join(', ')||'세트 관리']]){
+        [6,readUI('QR',()=>globalThis.quickReplyApi?.listChatSets?.().join(', '))||'세트 관리']]){
         const line=row(p);
         button(line,tabs[i]+'　 '+t,()=>open(i),'grow item');
     }
@@ -207,8 +271,10 @@ function home(){
     button(actions,room().manual?'자동 복원 꺼짐':'자동 복원 켜짐',()=>{room().manual=!room().manual;managed=!room().manual;if(managed)remember();save();rerender();},room().manual?'':'on');
     hint(p,'리모컨에서 전환한 연결·모델·프리셋·페르소나를 기억해요. 실리태번에서 직접 변경한 조합은 여기서 저장하세요.');
     const fav=box('즐겨찾기');
-    shortcuts(fav);
-    if(settings().stars.length)qrList(fav,true);
+    try{shortcuts(fav);}catch(e){record('즐겨찾기',e);hint(fav,'일부 즐겨찾기를 불러오지 못했어.');}
+    if(settings().stars.length){
+        try{qrList(fav,true);}catch(e){record('QR',e);hint(fav,'QR을 불러오지 못했어.');}
+    }
     if(!settings().stars.length&&!Object.keys(settings().pins||{}).length)hint(fav,'모델 · 프리셋 · 토글 · 페르소나 · QR에서 ☆을 눌러 고정해 보세요.');
     const sets=box('플레이 세트');
     const name=input(sets,null);
@@ -221,15 +287,21 @@ function home(){
         settings().sets[id]=bundle();
         save();rerender('세트를 저장했어요.');
     });
+    const who=owner(),here=key();
     for(const [id,data] of Object.entries(settings().sets)){
-        const [who,label]=JSON.parse(id);
-        if(who!==owner())continue;
+        const [person,label]=savedPair(id);
+        if(person!==who)continue;
         const line=row(sets);
         button(line,label,()=>importRoom(data),'grow item');
         button(line,'삭제',()=>{if(confirm('세트를 지울까요?')){delete settings().sets[id];save();rerender();}},'warn');
     }
-    const others=Object.keys(settings().rooms).filter(k=>k!==key()&&JSON.parse(k)[0]===owner());
-    if(others.length)select(sets,'같은 캐릭터의 다른 방에서 가져오기',[['','채팅 선택'],...others.map(k=>[k,JSON.parse(k)[1]])],'',k=>{if(k)importRoom(settings().rooms[k]);});
+    const others=[];
+    for(const id of Object.keys(settings().rooms)){
+        if(id===here)continue;
+        const [person,label]=savedPair(id);
+        if(person===who)others.push([id,label]);
+    }
+    if(others.length)select(sets,'같은 캐릭터의 다른 방에서 가져오기',[['','채팅 선택'],...others],'',k=>{if(k)importRoom(settings().rooms[k]);});
     hint(sets,'연결 조합과 토글, 프로필, 월드인포 변경분을 복사해요. QR 세트는 플레이 세트에만 포함돼요.');
 }
 function bundle(){
@@ -265,7 +337,7 @@ function connections(){
         button(line,name,()=>change('model',name),'grow item '+(name===selected?'on':''));
     }
     const group=box('모델과 프리셋 연결'),id=signature(),s=settings();
-    select(group,selected,[['','자동 전환 안 함'],...(ctx().getPresetManager()?.getAllPresets()||[])],s.links?.[id]||'',v=>{
+    select(group,selected,[['','자동 전환 안 함'],...readUI('프리셋 목록',()=>ctx().getPresetManager()?.getAllPresets(),[])],s.links?.[id]||'',v=>{
         (s.links??={})[id]=v;save();status('모델 연결을 저장했어요.');
     });
     hint(group,'리모컨에서 이 모델을 직접 선택할 때 적용해요. 방에 저장해 둔 조합이 우선이에요.');
@@ -500,7 +572,8 @@ function qrList(p,onlyStars=false){
     const api=globalThis.quickReplyApi;
     if(!api)return hint(p,'실리태번 Quick Reply를 켜 주세요.');
     const s=settings(), stars=new Set(s.stars);
-    const sets=onlyStars?[...new Set(s.stars.map(k=>JSON.parse(k)[0]))]:api.listSets();
+    const starPairs=onlyStars?s.stars.map(savedPair).filter(pair=>pair.length):[];
+    const sets=onlyStars?[...new Set(starPairs.map(([name])=>name))]:api.listSets();
     const chats=new Set(api.listChatSets());
     const globalSets=new Set(api.listGlobalSets?.()||[]);
     if(!onlyStars){
@@ -526,7 +599,7 @@ function qrList(p,onlyStars=false){
             button(line,active?'이 방 ON':'이 방 OFF',()=>{api.toggleChatSet(set);rerender();},active?'on':'');
             button(line,'＋ QR',()=>editQr(api,set));
         }
-        const replies=onlyStars ? s.stars.map(k=>JSON.parse(k)).filter(([n])=>n===set).map(([,id])=>api.getQrByLabel(set,id))
+        const replies=onlyStars ? starPairs.filter(([n])=>n===set).map(([,id])=>api.getQrByLabel(set,id))
             : api.getSetByName?.(set)?.qrList || api.listQuickReplies(set).map(label=>api.getQrByLabel(set,label));
         for(const qr of replies){
             const label=qr?.label;
@@ -619,7 +692,13 @@ function historyPage(){
 }
 function optionsPage(){
     const s=settings(),p=box('화면');
-    select(p,'표시 방식',[['both','탑바 + 플로팅'],['bar','탑바만'],['float','플로팅만']],s.mode,v=>{s.mode=v;s.fold=false;save();refreshBar();});
+    select(p,'표시 방식',[['both','탑바 + 플로팅'],['bar','탑바만'],['float','플로팅만']],s.mode,v=>{s.mode=v;s.fold=false;position();refreshBar();save();});
+    button(p,'플로팅 아이콘 다시 표시 · 위치 초기화',()=>{
+        if(s.mode==='bar')s.mode='both';
+        delete s.pos;s.size=44;
+        position();refreshBar();save();rerender('패널을 닫으면 오른쪽 아래에 아이콘이 보여.');
+    });
+    diagnostics(p);
     for(const [k,label,value,min,max] of [['size','플로팅 크기',44,30,72],['top','탑바 위 여백',44,0,150]]){
         const slider=input(p,label,s[k]??value);
         slider.type='range';slider.min=min;slider.max=max;
@@ -633,7 +712,7 @@ function optionsPage(){
         button(row,name,()=>{s.hide=visible?[...(s.hide||[]),i]:s.hide.filter(x=>x!==i);save();rerender();},visible?'on':'');
     });
     const alias=box('탑바에 표시할 이름');
-    for(const [id,title,value] of [[1,'모델',model()],[2,'프리셋',preset()]]){
+    for(const [id,title,value] of [[1,'모델',readUI('모델',model)],[2,'프리셋',readUI('프리셋',preset)]]){
         if(!value)continue;
         const k=JSON.stringify([id,value]);
         const el=input(alias,title+' · '+value,s.aliases?.[k]||'');
@@ -655,7 +734,7 @@ function optionsPage(){
         button(choices,label,()=>{s.ignore=use?[...(s.ignore||[]),id]:s.ignore.filter(k=>k!==id);save();rerender();},use?'on':'');
     }
     hint(group,'연결 프로필이나 프리셋 자체에 포함된 설정은 함께 바뀔 수 있어요.');
-    hint(group,'새 방 기본 조합 · '+[s.defaultSetup?.profile,s.defaultSetup?.model,s.defaultSetup?.preset,personaNames()[s.defaultSetup?.avatar]].filter(Boolean).join(' / '));
+    hint(group,'새 방 기본 조합 · '+[s.defaultSetup?.profile,s.defaultSetup?.model,s.defaultSetup?.preset,readUI('페르소나',()=>personaNames()[s.defaultSetup?.avatar])].filter(Boolean).join(' / '));
     button(group,'현재 조합을 새 방 기본값으로',()=>{s.defaultSetup=snapshot();save();rerender('저장했어요.');});
     if(s.defaultSetup)button(group,'기본 조합 해제',()=>{delete s.defaultSetup;save();rerender();});
     hint(group,'방 설정은 실리태번 확장 설정에 캐릭터와 채팅 파일명으로 구분해 저장해요. 채팅 이름 변경 전에 플레이 세트를 저장해 두세요.');
@@ -667,44 +746,73 @@ function optionsPage(){
 }
 function draw(){
     const rev=++revision;
-    refreshBar();
     panel.replaceChildren();
     const head=node('header',panel),brand=flex(head,'');
     node('b',brand,'Remote');
-    node('small',brand,title());
+    const caption=node('small',brand);
     button(head,'닫기 ×',close,'plain');
     const nav=node('nav',panel);
     tabs.forEach((t,i)=>button(nav,t,()=>open(i),tab===i?'on':''));
     main=node('main',panel);
     foot=node('footer',panel);
+    foot.setAttribute('aria-live','polite');
     status(busy?'설정 적용 중…':tab===6?'▶ 실행　·　편집은 공용 QR에 반영돼요.':'현재 채팅에 적용');
-    if(!key()&&tab!==8)return hint(box('채팅 리모컨'),'먼저 채팅방을 열어 주세요.');
-    const page=[home,connections,prompts,()=>profilesPage(true),()=>profilesPage(false),()=>lore(rev),()=>qrList(box('Quick Reply')),historyPage,optionsPage][tab];
-    try{Promise.resolve(page()).catch(fail);}catch(e){fail(e);}
+    // Keep navigation usable even if an integration fails or an earlier request finishes late.
+    const failed=e=>{
+        if(!host||rev!==revision||panel.hidden)return;
+        record(tabs[tab]+' 화면',e);
+        console.warn('[Remote]',e);
+        main.replaceChildren();
+        const p=box(tabs[tab]+' 화면을 불러오지 못했어.');
+        hint(p,e?.message||'연결 상태를 확인한 뒤 다시 시도해 줘.');
+        button(p,'다시 시도',()=>open(tab),'primary');
+        diagnostics(p);
+        status('다른 탭을 열거나 다시 시도해 줘.',true);
+    };
+    caption.textContent=readUI('채팅 제목',title,'채팅 리모컨');
+    readUI('탑바',refreshBar);
+    try{
+        if(tab!==8&&!key())return hint(box('채팅 리모컨'),'먼저 채팅방을 열어 주세요.');
+        const page=[home,connections,prompts,()=>profilesPage(true),()=>profilesPage(false),()=>lore(rev),()=>qrList(box('Quick Reply')),historyPage,optionsPage][tab];
+        Promise.resolve(page()).catch(failed);
+    }catch(e){failed(e);}
 }
 function position(){
-    const s=settings();
-    if(!s.pos)return;
-    fab.style.left=Math.max(0,Math.min(innerWidth-s.size,s.pos[0]*innerWidth))+'px';
-    fab.style.top=Math.max(0,Math.min(innerHeight-s.size,s.pos[1]*innerHeight))+'px';
+    if(!host)return;
+    const v=window.visualViewport;
+    const w=v?.width||innerWidth,h=v?.height||innerHeight;
+    Object.assign(host.style,{left:(v?.offsetLeft||0)+'px',top:(v?.offsetTop||0)+'px',width:w+'px',height:h+'px'});
+    const {size,pos}=settings();
+    const valid=Array.isArray(pos)&&pos.length===2&&pos.every(Number.isFinite);
+    const x=valid?pos[0]*w:w-size-14, y=valid?pos[1]*h:h*0.82-size;
+    fab.style.left=Math.max(6,Math.min(w-size-6,x))+'px';
+    fab.style.top=Math.max(6,Math.min(h-size-6,y))+'px';
 }
 function draggable(){
     let drag,moved=false;
     fab.onpointerdown=e=>{
-        if(e.button!==0)return;
+        if(e.button!==0||e.isPrimary===false)return;
         const rect=fab.getBoundingClientRect();
-        drag=[e.clientX,e.clientY,rect.left,rect.top];moved=false;
+        drag=[e.clientX,e.clientY,rect.left,rect.top,e.pointerId];moved=false;
         fab.setPointerCapture(e.pointerId);
     };
     fab.onpointermove=e=>{
-        if(!drag)return;
+        if(!drag||drag[4]!==e.pointerId)return;
         const dx=e.clientX-drag[0],dy=e.clientY-drag[1];
         if(!moved&&Math.hypot(dx,dy)<5)return;
         moved=true;
-        settings().pos=[(drag[2]+dx)/innerWidth,(drag[3]+dy)/innerHeight];position();
+        const v=window.visualViewport;
+        settings().pos=[(drag[2]+dx-(v?.offsetLeft||0))/(v?.width||innerWidth),
+            (drag[3]+dy-(v?.offsetTop||0))/(v?.height||innerHeight)];
+        position();
     };
-    fab.onpointerup=fab.onpointercancel=()=>{drag=null;if(moved)save();};
-    fab.onclick=e=>{if(!moved||!e.detail)panel.hidden?open(tab):close();moved=false;};
+    fab.onpointerup=fab.onpointercancel=e=>{if(drag?.[4]===e.pointerId){drag=null;if(moved)save();}};
+    fab.onclick=e=>{
+        const dragged=moved&&e.detail;
+        moved=false;
+        if(dragged)return;
+        try{panel.hidden?open(tab,'플로팅'):close();}catch(err){fail(err);}
+    };
 }
 function listen(name,fn){
     const {eventSource,eventTypes}=ctx(),event=eventTypes[name];
@@ -715,19 +823,22 @@ function listen(name,fn){
 function escape(e){if(e.key==='Escape'&&!panel.hidden){e.stopPropagation();close();}}
 export function onEnable(){
     if(host)return;
-    barKey=null;sessionBase=null;managed=false;
+    sessionBase=null;managed=false;
     host=node('div',document.body);
     host.id='st-remote';
+    host.style.pointerEvents='none';
     root=host.attachShadow({mode:'open'});
     const css=node('link',root);
-    css.rel='stylesheet';css.href=new URL('./style.css',import.meta.url).href;
-    bar=node('div',root);bar.id='bar';
-    fold=button(root,'⌄',()=>{settings().fold=false;save();refreshBar();});fold.id='fold';
-    fab=node('button',root);fab.id='float';fab.title='Remote';fab.setAttribute('aria-label','채팅 리모컨');
+    css.rel='stylesheet';css.href=new URL('./style.css?v=0.2.1',import.meta.url).href;
+    css.onerror=()=>{if(css.isConnected)fail(Error('리모컨 스타일을 불러오지 못했어. 새로고침해 줘.'));};
+    bar=node('div',root);bar.id='bar';buildBar();
+    fold=button(root,'⌄',()=>{settings().fold=false;refreshBar();save();});fold.id='fold';
+    fab=node('button',root);fab.id='float';fab.type='button';fab.title='Remote';fab.setAttribute('aria-label','채팅 리모컨');
     fab.innerHTML='<svg viewBox="0 0 24 24"><path d="M3 6h3m6 0h9M3 12h10m6 0h2M3 18h3m6 0h9"/><circle cx="9" cy="6" r="2.5"/><circle cx="16" cy="12" r="2.5"/><circle cx="9" cy="18" r="2.5"/></svg>';
-    panel=node('div',root);panel.id='panel';panel.hidden=true;
+    panel=node('div',root);panel.id='panel';panel.hidden=true;panel.setAttribute('aria-label','Remote');
     draggable();position();
     window.addEventListener('resize',position);
+    window.visualViewport?.addEventListener('resize',position);
     document.addEventListener('keydown',escape,true);
     globalThis.remoteReleaseCard=gen.releaseCard;
     listen('CHAT_CHANGED',switchRoom);
@@ -747,8 +858,10 @@ export function onDisable(){
     gen.reset();
     for(const remove of listeners.splice(0))remove();
     window.removeEventListener('resize',position);
+    window.visualViewport?.removeEventListener('resize',position);
     document.removeEventListener('keydown',escape,true);
     delete globalThis.remoteReleaseCard;
-    host.remove();host=null;
+    revision++;barButtons=[];
+    host.remove();host=root=bar=fab=fold=panel=main=foot=null;
 }
 ctx().eventSource.on(ctx().eventTypes.APP_READY,onEnable);

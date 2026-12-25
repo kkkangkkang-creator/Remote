@@ -6,9 +6,13 @@ import { SlashCommandParser } from '../../../slash-commands/SlashCommandParser.j
 export const ctx = () => SillyTavern.getContext();
 export const save = () => ctx().saveSettingsDebounced();
 export const copy = value => JSON.parse(JSON.stringify(value));
-export const settings = () => ctx().extensionSettings.stRemote ??= {
-    rooms: {}, versions: {}, sets: {}, combos: {}, stars: [], mode: 'both', size: 44,
-};
+export function settings() {
+    const s=ctx().extensionSettings.stRemote ??= {};
+    s.rooms??={}; s.versions??={}; s.sets??={}; s.combos??={}; s.stars??=[];
+    if(!['both','bar','float'].includes(s.mode))s.mode='both';
+    if(!Number.isFinite(s.size)||s.size<30||s.size>72)s.size=44;
+    return s;
+}
 export const avatar = () => user_avatar;
 export const card = (c=ctx()) => c.characters[c.characterId];
 export const owner = (c=ctx()) => c.groupId != null ? 'group:' + c.groupId : card(c)?.avatar;
@@ -16,7 +20,7 @@ export function key(c=ctx()) {
     const id=c.getCurrentChatId(), who=owner(c);
     return id && who ? JSON.stringify([who,id]) : '';
 }
-export function current(c=ctx()) { return c.extensionSettings.stRemote?.rooms[key(c)]; }
+export function current(c=ctx()) { return c.extensionSettings.stRemote?.rooms?.[key(c)]; }
 export function room() {
     const id=key();
     return id ? (settings().rooms[id] ??= {}) : {};
