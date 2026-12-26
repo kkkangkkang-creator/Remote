@@ -55,7 +55,7 @@ function diagnostics(parent){
         const available=fn=>typeof fn==='function'?'있음':'없음';
         const rect=panel.getBoundingClientRect();
         report.textContent=[
-            'Remote 0.6.1', '최근 입력 · '+lastInput,
+            'Remote 0.6.2', '최근 입력 · '+lastInput,
             '패널 · '+tabs[tab]+' '+Math.round(rect.width)+'×'+Math.round(rect.height),
             '플로팅 · '+(fab.hidden?'숨김':'표시'),
             '채팅 조회 · '+available(c.getCurrentChatId),
@@ -1747,7 +1747,7 @@ function escape(e){
 }
 function addStyles(scope){
     const css=node('link',scope);
-    css.rel='stylesheet';css.href=new URL('./style.css?v=0.6.1',import.meta.url).href;
+    css.rel='stylesheet';css.href=new URL('./style.css?v=0.6.2',import.meta.url).href;
     css.onerror=()=>{if(css.isConnected)fail(Error('리모컨 스타일을 불러오지 못했어. 새로고침해 줘.'));};
 }
 export function onEnable(){
@@ -1758,6 +1758,9 @@ export function onEnable(){
     host.style.pointerEvents='none';
     root=host.attachShadow({mode:'open'});
     addStyles(root);
+    // The host recreates its QR bar on set and chat changes, outside our shadow roots.
+    const hideQrBar=node('style',document.head,'html body #qr--bar, #send_form #qr--bar { display: none !important; }');
+    listeners.push(()=>hideQrBar.remove());
     buildBar();
     fab=node('button',root);fab.id='float';fab.type='button';fab.title='Remote';fab.setAttribute('aria-label','채팅 리모컨');
     fab.innerHTML='<svg viewBox="0 0 24 24"><path d="M3 6h3m6 0h9M3 12h10m6 0h2M3 18h3m6 0h9"/><circle cx="9" cy="6" r="2.5"/><circle cx="16" cy="12" r="2.5"/><circle cx="9" cy="18" r="2.5"/></svg>';
