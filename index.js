@@ -55,7 +55,7 @@ function diagnostics(parent){
         const available=fn=>typeof fn==='function'?'있음':'없음';
         const rect=panel.getBoundingClientRect();
         report.textContent=[
-            'Remote 0.6.0', '최근 입력 · '+lastInput,
+            'Remote 0.6.1', '최근 입력 · '+lastInput,
             '패널 · '+tabs[tab]+' '+Math.round(rect.width)+'×'+Math.round(rect.height),
             '플로팅 · '+(fab.hidden?'숨김':'표시'),
             '채팅 조회 · '+available(c.getCurrentChatId),
@@ -191,7 +191,6 @@ function shortcuts(p){
 
 const title=()=>ctx().getCurrentChatId()||'채팅을 선택해 주세요';
 const glyphs={
-    stagger:'M3 5h13M8 12h13M3 19h13',
     folderPlus:'M3 6q0-2 2-2h5l2 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2z M9 13h6m-3-3v6',
     trash:'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
     edit:'M14 5l5 5M4 15 16.5 2.5a1.5 1.5 0 0 1 2 0l3 3a1.5 1.5 0 0 1 0 2L9 20l-6 1z',
@@ -653,6 +652,49 @@ function personaPicker(){
     if(ctx().mainApi!=='openai'||Number(ctx().powerUserSettings.persona_description_position)!==0)
         hint(p,'설명 교체는 채팅 완성의 프롬프트 방식에서 지원해. 그 외에는 추가 설명만 적용돼.');
 }
+// Shortcuts in SillyTavern's editors open the same list as the Remote panel.
+// Never dispatch input or change events on the host's description fields.
+const editorButtons=new Map();
+function openEditorVersions(person){
+    const c=ctx(),index=person?3:4;
+    if(!person){
+        const editing=document.getElementById('avatar_url_pole')?.value;
+        if(c.menuType==='create'||c.groupId!=null||!card(c)||(editing&&editing!==card(c).avatar)){
+            throw Error('이 캐릭터의 1인 채팅을 먼저 열어 줘.');
+        }
+    }
+    if(person&&!avatar())throw Error('페르소나를 먼저 선택해 줘.');
+    if(!key(c))throw Error('대체 설명을 적용할 채팅을 먼저 열어 줘.');
+    const current=main?.querySelector('.alt-trigger');
+    if(panel.hidden||tab!==index||current?.dataset.subject!==subject(person)){
+        open(index,'기본 편집창');
+    }
+    // A cancelled unsaved-edits prompt leaves the previous tab in place.
+    if(tab!==index||altView)return;
+    main?.querySelector('.alt-trigger')?.click();
+}
+function mountEditorButtons(){
+    if(!host)return;
+    const media=document.getElementById('character_open_media_overrides');
+    const expand=document.querySelector?.('.editor_maximize[data-for="persona_description"]');
+    for(const [person,anchor] of [[false,media],[true,expand]]){
+        let b=editorButtons.get(person);
+        if(!anchor?.parentElement){
+            b?.remove();
+            continue;
+        }
+        if(!b){
+            b=button(null,'',()=>openEditorVersions(person),'menu_button menu_button_icon');
+            b.id=person?'remote-persona-versions':'remote-character-versions';
+            b.title=person?'페르소나 대체 설명':'캐릭터 대체 설명';
+            b.setAttribute('aria-label',b.title);
+            b.style.cssText='flex:none;align-self:center;margin-inline-start:3px;min-width:28px;min-height:28px;padding:3px 5px;font-size:var(--mainFontSize,1rem)';
+            node('i',b,'','fa-solid fa-copy').setAttribute('aria-hidden','true');
+            editorButtons.set(person,b);
+        }
+        if(anchor.nextElementSibling!==b)anchor.parentElement.insertBefore(b,anchor.nextSibling);
+    }
+}
 let altView;
 function releaseAlternates(){
     altView?.observer?.disconnect();
@@ -851,7 +893,9 @@ function profilesPage(person){
     const heading=node('div',p,'','row alt-heading');
     node('label',heading,person?'페르소나 설명':'설명','grow');
     const trigger=button(heading,'',()=>showAlternates({person,base,edit,versions,id,choices,refresh,guard,canReplace,apply,text,name,note,trigger}),'alt-trigger');
-    icon(trigger,'stagger');node('span',trigger,'Alt. Description');
+    icon(trigger,'copy');
+    trigger.title=person?'페르소나 대체 설명':'캐릭터 대체 설명';
+    trigger.dataset.subject=id;
     trigger.setAttribute('aria-label','Alt. Description');
     const text=input(p,null,edit.values?.description??base,true);
     text.setAttribute('aria-label',person?'페르소나 설명':'설명');
@@ -1703,7 +1747,7 @@ function escape(e){
 }
 function addStyles(scope){
     const css=node('link',scope);
-    css.rel='stylesheet';css.href=new URL('./style.css?v=0.6.0',import.meta.url).href;
+    css.rel='stylesheet';css.href=new URL('./style.css?v=0.6.1',import.meta.url).href;
     css.onerror=()=>{if(css.isConnected)fail(Error('리모컨 스타일을 불러오지 못했어. 새로고침해 줘.'));};
 }
 export function onEnable(){
@@ -1724,6 +1768,10 @@ export function onEnable(){
     document.addEventListener('keydown',escape,true);
     globalThis.remoteReleaseCard=gen.releaseCard;
     listen('CHAT_CHANGED',switchRoom);
+    mountEditorButtons();
+    for(const event of ['CHARACTER_EDITOR_OPENED','CHARACTER_PAGE_LOADED','PERSONA_CHANGED','CHAT_CHANGED']){
+        listen(event,mountEditorButtons);
+    }
     for(const event of ['PERSONA_DELETED','PERSONA_CREATED'])listen(event,()=>{
         invalidateAvatars();
         if(!panel.hidden&&tab===3)refreshPersons?.();
@@ -1760,6 +1808,8 @@ export function onDisable(){
     delete globalThis.remoteReleaseCard;
     refreshPersons=null;invalidateAvatars();revision++;barButtons=[];barLabels=[];loreViews.clear();
     releaseAlternates();unmountQr();
+    for(const b of editorButtons.values())b.remove();
+    editorButtons.clear();
     dock.remove();dock=strip=quick=profileBtn=profileText=portrait=lastPortrait=null;
     host.remove();host=root=bar=fab=fold=panel=main=foot=null;
 }
