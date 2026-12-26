@@ -1,3 +1,4 @@
+import {rawRecord,pruneHistory} from './history.js';
 import {TriggerTrace} from './triggers.js';
 import {promptManager} from '../../../openai.js';
 import * as worldInfo from '../../../world-info.js';
@@ -61,6 +62,7 @@ export function finish() {
     unhook=()=>{};
     if(injected){ctx().setExtensionPrompt('stRemotePersona','',0,0); injected=false;}
 }
+let batch;
 const forced=new Set();
 export function forceEntries(rows){
     if(!rows?.[Symbol.iterator])return;
@@ -71,7 +73,7 @@ export function capturePrompt(chat){
         if(tracking()&&Array.isArray(chat))pending.trace?.capture(chat,ctx());
     }finally{releaseCard();}
 }
-export function reset() { finish(); pending=null; scanning=false; forced.clear(); }
+export function reset() { finish(); batch=null; pending=null; scanning=false; forced.clear(); }
 function substituteCard() {
     const c=ctx(), base=card(), edit=draft(false);
     if(!base || c.groupId!=null || (!edit.note && !Object.hasOwn(edit.values||{},'description'))) return;
@@ -106,6 +108,7 @@ export function start(type,options,dry) {
     if(!id) return;
     const r=current(c), s=settings();
     if(!dry){
+        batch=null;
         scanning=!['quiet','impersonate'].includes(type);
         if(scanning){
             pending=s.history===false&&s.tracker===false?null:{id,config:null,track:s.tracker!==false,active:null};
@@ -210,10 +213,10 @@ export function lastTriggers(){
     return refs;
 }
 export function recordOf(msg,n){
-    const data=(n===(msg.swipe_id??0)?msg.extra?.stRemote:null) || msg.swipe_info?.[n]?.extra?.stRemote;
+    const data=rawRecord(msg,n);
     if(!data || data.ref===undefined)return data;
     const config=ctx().chatMetadata?.stRemote?.pool?.[data.ref];
-    return config ? {...config,count:data.count} : null;
+    return config ? {...config,count:data.count,pinned:data.pinned} : null;
 }
 export function received(index,type) {
     if(!pending)return;
@@ -227,7 +230,20 @@ export function received(index,type) {
     if(!config)return !!active;
     const swipe=msg.swipe_id??0;
     const record=meta?{ref:intern(meta.pool??=[],config),count:active?.length}: {...config,active};
+    record.created=Date.now();
+    if(['continue','append','appendFinal'].includes(type)&&rawRecord(msg,swipe)?.pinned)record.pinned=true;
     (msg.extra??={}).stRemote=record;
     if(msg.swipe_info?.[swipe]) (msg.swipe_info[swipe].extra??={}).stRemote=record;
+    pruneHistory(c);
+    batch={id:key(c),index,msg,length:Math.max(swipe+1,msg.swipe_info?.length||0)};
     return true;
+}
+// Non-streaming multi-response completions can append cloned swipe records
+// after MESSAGE_RECEIVED. Normal single responses need no second save.
+export function addedSwipes(){
+    const b=batch;
+    batch=null;
+    if(!b)return false;
+    const c=ctx();
+    return key(c)===b.id&&c.chat[b.index]===b.msg&&b.msg.swipe_info?.length>b.length;
 }

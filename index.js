@@ -1,3 +1,4 @@
+import {historyRows,limitFor,limits,editHistory} from './history.js';
 import {describeTrigger} from './triggers.js';
 import {isGenerating} from '../../../../script.js';
 import {promptManager} from '../../../openai.js';
@@ -56,7 +57,7 @@ function diagnostics(parent){
         const available=fn=>typeof fn==='function'?'있음':'없음';
         const rect=panel.getBoundingClientRect();
         report.textContent=[
-            'Remote 0.7.1', '최근 입력 · '+lastInput,
+            'Remote 0.7.2', '최근 입력 · '+lastInput,
             '패널 · '+tabs[tab]+' '+Math.round(rect.width)+'×'+Math.round(rect.height),
             '플로팅 · '+(fab.hidden?'숨김':'표시'),
             '채팅 조회 · '+available(c.getCurrentChatId),
@@ -192,6 +193,7 @@ function shortcuts(p){
 
 const title=()=>ctx().getCurrentChatId()||'채팅을 선택해 주세요';
 const glyphs={
+    pin:'M8 3h8M9 3v6l-4 4v2h14v-2l-4-4V3M12 15v6',
     alert:'M12 3 1.5 21h21L12 3z M12 9v5m0 3v.2',
     power:'M12 2v10 M6 6a9 9 0 1 0 12 0',
     folderPlus:'M3 6q0-2 2-2h5l2 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2z M9 13h6m-3-3v6',
@@ -1693,54 +1695,128 @@ function editQr(api,set,qr,drawer=false){
     },'warn');
 }
 function historyPage(){
-    const chat=ctx().chat;
+    const rev=revision,id=key(),page=main;
     const namesById=new Map((promptManager?.serviceSettings?.prompts||[]).map(p=>[p.identifier,p.name]));
-    let count=0;
-    function* records(){
-    for(let i=chat.length-1;i>=0;i--){
-        const m=chat[i];
-        if(m.is_user)continue;
-        for(let n=0;n<Math.max(1,m.swipes?.length||0);n++){
-            const rec=gen.recordOf(m,n);
-            if(rec)yield {rec,i,n,m};
-        }
-    }
-    }
-    const iterator=records();
-    let next=iterator.next();
-    function more(){
-        for(let j=0;j<20&&!next.done;j++){
-            const {rec,i,n,m}=next.value;
-            next=iterator.next();
-            if(!rec)continue;
-            count++;
-            const p=box('#'+i+' · 스와이프 '+(n+1)+'　'+rec.model);
-            hint(p,[rec.profile,rec.preset,personaNames()[rec.avatar],rec.persona,rec.character].filter(Boolean).join(' · '));
-            hint(p,(m.swipes?.[n]||m.mes||'').slice(0,100));
-            const names=Object.entries(rec.toggles||{}).filter(([,v])=>v).map(([id])=>namesById.get(id)||id);
-            details(p,'활성 토글 '+names.length+'개 · 월드인포 '+ (rec.count??rec.active?.length??0)+'개',names.join('\n'));
-            const prev=next.value?.rec;
-            if(prev){
-                const diffs=['model','preset','profile','avatar'].filter(k=>prev[k]!==rec[k]).map(k=>[prev[k],rec[k]].join(' → '));
-                const toggles=Object.keys(rec.toggles||{}).filter(k=>rec.toggles[k]!==prev.toggles?.[k]);
-                if(toggles.length)diffs.push('토글 '+toggles.length+'개 변경');
-                if(diffs.length)hint(p,diffs.join(' · '));
+    const valid=()=>!!host&&revision===rev&&main===page&&key()===id;
+    let pinnedOnly=false,shown=20;
+    function changeHistory(op,message,question){
+        if(!valid())return;
+        if(busy||isGenerating())throw Error('생성이나 저장이 끝난 뒤 다시 시도해 줘.');
+        if(question&&!confirm(question))return;
+        return enqueue(async sameChat=>{
+            if(!valid())return;
+            status('기록 저장 중…');
+            try{
+                await editHistory(ctx(),op);
+            }catch(err){
+                if(sameChat()&&valid())render();
+                throw err;
             }
-            button(p,'연결 · 모델 · 프리셋 · 토글 · 페르소나 복원',()=>{
-                if(isGenerating()||!confirm('표시된 생성 조합을 적용할까요? 프로필 본문과 월드인포는 유지돼요.'))return;
-                return enqueue(async valid=>{
-                    sessionBase??=snapshot();managed=true;
-                    await restore(rec,valid);
-                    if(!valid())return;
-                    if(rec.preset===preset())setSwitches(copy(rec.toggles||{}));
-                    remember();rerender('조합을 복원했어요.');
-                });
-            });
-        }
-        if(!next.done)button(main,'이전 기록 더 보기',b=>{b.remove();more();});
+            if(!sameChat()||!valid())return;
+            const y=op.pin?page.scrollTop:0;
+            render();
+            page.scrollTop=y;
+            status(message);
+        });
     }
-    more();
-    if(!count)hint(box('응답별 생성 기록'),'설치 후 생성한 응답과 스와이프가 여기에 표시돼요.');
+    function render(){
+        const c=ctx(),rows=historyRows(c),limit=limitFor(c);
+        const pins=rows.filter(r=>r.data.pinned),ordinary=rows.length-pins.length;
+        if(!pins.length)pinnedOnly=false;
+        const list=pinnedOnly?pins:rows;
+        page.replaceChildren();
+        caption.textContent='일반 '+ordinary+' · 고정 '+pins.length;
+        const controls=node('div',page,'','history-controls');
+        const tools=row(controls);
+        const pick=select(tools,null,limits.map(n=>[String(n),n?'최근 '+n+'개':'무제한']),String(limit),async value=>{
+            pick.value=String(limit);
+            const next=Number(value);
+            if(next===limit)return;
+            const drop=next?ordinary-next:0;
+            await changeHistory({limit:next},'이 채팅의 보관 개수를 바꿨어.',
+                drop>0?'고정 기록은 유지하고 오래된 일반 기록 '+drop+'개를 삭제할까? 되돌릴 수 없어.':'');
+        });
+        pick.setAttribute('aria-label','이 채팅의 기록 보관 개수');
+        const filter=action(tools,'pin','고정 기록만 보기',()=>{
+            pinnedOnly=!pinnedOnly;shown=20;render();page.scrollTop=0;
+        },'history-filter'+(pinnedOnly?' on':''));
+        node('span',filter,pins.length+'개');
+        filter.setAttribute('aria-pressed',String(pinnedOnly));
+        filter.disabled=!pins.length;
+        const clear=action(tools,'trash','기록 비우기',()=>{
+            choices.hidden=!choices.hidden;
+            clear.setAttribute('aria-expanded',String(!choices.hidden));
+        },'history-clear warn');
+        node('span',clear,'비우기');
+        clear.disabled=!rows.length&&!c.chatMetadata?.stRemote?.pool?.length;
+        clear.setAttribute('aria-expanded','false');
+        const choices=node('div',controls,'','clear-choices');
+        choices.hidden=true;
+        hint(choices,'이 채팅의 생성 기록만 지워. 메시지와 스와이프, 월드인포는 그대로 남아.');
+        const buttons=node('div',choices,'','wrap');
+        if(pins.length&&ordinary)button(buttons,'고정 제외 비우기',()=>changeHistory(
+            {clear:'ordinary'},'고정 기록만 남겼어.',
+            '고정 '+pins.length+'개를 남기고 일반 기록 '+ordinary+'개를 지울까? 되돌릴 수 없어.'));
+        button(buttons,pins.length?'고정 포함 전체 비우기':'전체 비우기',()=>changeHistory(
+            {clear:'all'},'이 채팅의 생성 기록을 비웠어.',
+            '이 채팅의 '+(pins.length?'고정 '+pins.length+'개를 포함한 ':'')+'생성 기록을 모두 지울까? 되돌릴 수 없어.'),'warn');
+        if(limit&&ordinary>limit){
+            const notice=row(controls);
+            flex(notice,'새 기록이 저장되면 고정 외 최근 '+limit+'개만 남아.');
+            button(notice,'지금 정리',()=>changeHistory({},'오래된 기록을 정리했어.',
+                '오래된 일반 기록 '+(ordinary-limit)+'개를 지울까? 되돌릴 수 없어.'));
+        }
+        status('이 채팅에만 적용 · 스와이프별 1개 · 고정은 한도 제외');
+        if(!list.length)hint(box('응답별 생성 기록'),settings().history===false?
+            '생성 기록이 꺼져 있어. 설정의 저장 및 복원에서 켤 수 있어.':'새 응답을 생성하면 여기에 기록돼.');
+        let cursor=0;
+        function more(){
+            while(cursor<shown&&cursor<list.length){
+                const row=list[cursor++];
+                const {i,n,m,data}=row;
+                const rec=gen.recordOf(m,n);
+                const p=box('');p.classList.add('history-item');
+                const top=node('div',p,'','row');
+                const title='#'+i+' · 스와이프 '+(n+1);
+                node('h3',top,title+'　'+(rec?.model||''),'grow');
+                const pin=action(top,'pin',title+(data.pinned?' 고정 해제':' 고정'),()=>{
+                    const drop=data.pinned&&limit&&ordinary>=limit;
+                    return changeHistory({pin:row},data.pinned?'고정을 해제했어.':'이 기록을 고정했어.',
+                        drop?'고정을 해제하면 오래된 일반 기록 '+(ordinary+1-limit)+'개가 삭제돼. 이 기록도 삭제될 수 있어. 계속할까?':'');
+                },'history-pin'+(data.pinned?' on':''));
+                pin.setAttribute('aria-pressed',String(!!data.pinned));
+                if(!rec){hint(p,'저장된 조합을 찾을 수 없어.');continue;}
+                const previous=list[cursor];
+                const prev=previous&&gen.recordOf(previous.m,previous.n);
+                renderRecord(p,rec,prev,m,n);
+            }
+            if(cursor<list.length)button(page,'이전 기록 더 보기',b=>{b.remove();shown+=20;more();},'more');
+        }
+        more();
+    }
+    function renderRecord(p,rec,prev,m,n){
+        hint(p,[rec.profile,rec.preset,personaNames()[rec.avatar],rec.persona,rec.character].filter(Boolean).join(' · '));
+        hint(p,(m.swipes?.[n]||m.mes||'').slice(0,100));
+        const names=Object.entries(rec.toggles||{}).filter(([,v])=>v).map(([id])=>namesById.get(id)||id);
+        details(p,'활성 토글 '+names.length+'개 · 월드인포 '+ (rec.count??rec.active?.length??0)+'개',names.join('\n'));
+        if(prev){
+            const diffs=['model','preset','profile','avatar'].filter(k=>prev[k]!==rec[k]).map(k=>[prev[k],rec[k]].join(' → '));
+            const toggles=Object.keys(rec.toggles||{}).filter(k=>rec.toggles[k]!==prev.toggles?.[k]);
+            if(toggles.length)diffs.push('토글 '+toggles.length+'개 변경');
+            if(diffs.length)hint(p,diffs.join(' · '));
+        }
+        button(p,'연결 · 모델 · 프리셋 · 토글 · 페르소나 복원',()=>{
+            if(isGenerating()||!confirm('표시된 생성 조합을 적용할까요? 프로필 본문과 월드인포는 유지돼요.'))return;
+            return enqueue(async valid=>{
+                sessionBase??=snapshot();managed=true;
+                await restore(rec,valid);
+                if(!valid())return;
+                if(rec.preset===preset())setSwitches(copy(rec.toggles||{}));
+                remember();rerender('조합을 복원했어요.');
+            });
+        });
+    }
+    render();
 }
 let settingsTab=0;
 function optionsPage(){
@@ -1945,7 +2021,7 @@ function escape(e){
 }
 function addStyles(scope){
     const css=node('link',scope);
-    css.rel='stylesheet';css.href=new URL('./style.css?v=0.7.1',import.meta.url).href;
+    css.rel='stylesheet';css.href=new URL('./style.css?v=0.7.2',import.meta.url).href;
     css.onerror=()=>{if(css.isConnected)fail(Error('리모컨 스타일을 불러오지 못했어. 새로고침해 줘.'));};
 }
 export function onEnable(){
@@ -2005,15 +2081,29 @@ export function onEnable(){
             checkContext(true);
         }
     });
-    listen('MESSAGE_DELETED',()=>checkContext());
+    function refreshHistory(){
+        if(!panel.hidden&&tab===7)rerender();
+    }
+    listen('MESSAGE_DELETED',()=>{checkContext();refreshHistory();});
+    listen('MESSAGE_SWIPE_DELETED',refreshHistory);
     listen('MORE_MESSAGES_LOADED',()=>checkContext());
     listen('MESSAGE_RECEIVED',(i,t)=>{
         const before=gen.lastActive();
-        if(gen.received(i,t)&&before!==gen.lastActive())updateTracker();
+        const recorded=gen.received(i,t);
+        if(recorded&&before!==gen.lastActive())updateTracker();
         else refreshBar();
+        if(recorded)refreshHistory();
     });
     listen('GENERATION_STOPPED',()=>{awaitingPrompt='';gen.reset();});
-    listen('GENERATION_ENDED',()=>{awaitingPrompt='';});
+    listen('GENERATION_ENDED',async()=>{
+        awaitingPrompt='';
+        if(!gen.addedSwipes())return;
+        const run=epoch;
+        try{
+            await editHistory(ctx(),{});
+            if(epoch===run)refreshHistory();
+        }catch(e){if(epoch===run)fail(e);}
+    });
     for(const event of ['GENERATION_ENDED','CHAT_COMPLETION_PROMPT_READY','GENERATE_AFTER_COMBINE_PROMPTS'])listen(event,gen.finish);
     for(const event of ['PERSONA_CHANGED','OAI_PRESET_CHANGED_AFTER','CONNECTION_PROFILE_LOADED','SETTINGS_UPDATED','MESSAGE_SWIPED'])listen(event,refreshBar);
     switchRoom();

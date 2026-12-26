@@ -301,6 +301,21 @@ details[open]>summary:before{transform:rotate(90deg)}
 .qr-row .action{margin-left:4px}
 @media(max-width:360px){.qr-set{gap:2px}.qr-set button[aria-pressed]{font-size:10px;padding:3px 4px}}
 
+/* Generation history */
+.history-controls{margin:0 0 10px}
+.history-controls>.row{gap:7px}
+.history-controls>.row+.row{margin-top:8px;font-size:12px;color:var(--soft)}
+.history-controls select{flex:1}
+.history-controls button.action{width:auto;display:flex;align-items:center;gap:5px;padding:0 7px;white-space:nowrap}
+.history-controls .action:disabled{opacity:.55;cursor:default}
+.history-pin.on,.history-filter.on{background:var(--tint);color:var(--accent)}
+.history-pin.on svg,.history-filter.on svg{fill:currentColor}
+.history-item h3{margin:0;min-width:0;font-size:13px}
+.history-item{padding-top:6px}
+.history-item>button{width:100%;margin-top:5px;font-size:12px}
+.clear-choices{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:7px 10px;margin-top:8px}
+.clear-choices button{flex:1;font-size:12px}
+@media(max-width:360px){.history-controls button.action{padding:0 3px;gap:3px}}
 /* Description versions */
 .alt-heading{margin:4px 0}
 .alt-trigger{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;background:var(--band);color:var(--accent)}
