@@ -55,7 +55,7 @@ function diagnostics(parent){
         const available=fn=>typeof fn==='function'?'있음':'없음';
         const rect=panel.getBoundingClientRect();
         report.textContent=[
-            'Remote 0.6.2', '최근 입력 · '+lastInput,
+            'Remote 0.7.0', '최근 입력 · '+lastInput,
             '패널 · '+tabs[tab]+' '+Math.round(rect.width)+'×'+Math.round(rect.height),
             '플로팅 · '+(fab.hidden?'숨김':'표시'),
             '채팅 조회 · '+available(c.getCurrentChatId),
@@ -134,7 +134,7 @@ function close(force=false){
     if(force!==true&&altView&&!altView.canLeave())return false;
     releaseAlternates();
     panel.hidden=true; revision++;refreshPersons=null;
-    panel.replaceChildren(); main=foot=null;
+    panel.replaceChildren(); main=foot=menu=menuButton=caption=panelTitle=panelWarning=null;
     refreshBar();
 }
 let sessionBase, managed=false;
@@ -191,6 +191,8 @@ function shortcuts(p){
 
 const title=()=>ctx().getCurrentChatId()||'채팅을 선택해 주세요';
 const glyphs={
+    alert:'M12 3 1.5 21h21L12 3z M12 9v5m0 3v.2',
+    power:'M12 2v10 M6 6a9 9 0 1 0 12 0',
     folderPlus:'M3 6q0-2 2-2h5l2 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2z M9 13h6m-3-3v6',
     trash:'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
     edit:'M14 5l5 5M4 15 16.5 2.5a1.5 1.5 0 0 1 2 0l3 3a1.5 1.5 0 0 1 0 2L9 20l-6 1z',
@@ -274,7 +276,7 @@ function buildBar(){
     const symbols=['home',null,'preset','person','card','book','bolt','clock','gear'];
     barLabels=[];
     barButtons=tabs.map((label,i)=>{
-        const b=button(i<3?left:right,'',()=>open(i,'탑바'),'tool tool-'+i);
+        const b=button(i>0&&i<3?left:right,'',()=>open(i,'탑바'),'tool tool-'+i);
         b.setAttribute('aria-label',label);
         if(i===3){
             portrait=node('img',b);portrait.alt='';portrait.hidden=true;
@@ -282,6 +284,7 @@ function buildBar(){
         }
         if(symbols[i])icon(b,symbols[i]);
         barLabels.push(node('span',b,'',i===5?'count':'tool-label'));
+        if(i===1||i===2)icon(b,'down');
         if(i===0){
             profileBtn=button(left,'',quickProfile,'profile');
             profileBtn.setAttribute('aria-expanded','false');
@@ -296,6 +299,9 @@ function buildBar(){
     fold.id='fold';
     fold.setAttribute('aria-controls','bar');
     node('span',fold,'','grip');
+    warningButton=action(strip,'alert',warningText,()=>explainContext(),'context-alert');
+    warningButton.hidden=true;
+    strip.addEventListener('transitionend',panelInset);
     let start=null;
     strip.ontouchstart=e=>{
         const t=e.touches[0];
@@ -312,6 +318,78 @@ function buildBar(){
     };
     mountDock();
 }
+// Read the boundary SillyTavern computes while building a prompt. A partially
+// loaded chat can put the marker on the oldest rendered row regardless of fit.
+let awaitingPrompt='',truncated=false,warningButton,floatCount,floatWarning,panelWarning;
+const warningText='컨텍스트 한도를 넘어 이전 대화 일부가 이번 요청에 포함되지 않았어.';
+function contextOmitted(live=false){
+    const c=ctx(),{chat,chatMetadata}=c;
+    if(!Array.isArray(chat)||!chat.length||!key(c))return false;
+    const boundary=Number(chatMetadata?.lastInContextMessageId);
+    const marker=document.querySelector?.('#chat .mes.lastInContext');
+    const id=Number(marker?.getAttribute('mesid')??NaN);
+    // With zero messages in context the host's eq(-0) also selects the first row.
+    const none=live&&boundary===chat.length;
+    if(!none&&Number.isInteger(id)&&id>=0&&id<chat.length&&(id===0||marker!==document.querySelector('#chat .mes'))){
+        for(let i=0;i<id;i++)if(chat[i]&&!chat[i].is_system)return true;
+        return false;
+    }
+    if(!Number.isInteger(boundary)||boundary<=0||boundary>chat.length)return false;
+    // Metadata counts hidden messages as well. Only report actual omitted dialogue.
+    let hidden=0;
+    for(const message of chat){
+        if(!message||message.is_system)hidden++;
+        if(hidden>=boundary)return false;
+    }
+    return true;
+}
+function explainContext(manual=true){
+    if(globalThis.toastr?.warning)globalThis.toastr.warning(warningText,'Remote');
+    else if(!panel.hidden)status(warningText,true);
+    else if(manual)globalThis.alert?.(warningText);
+}
+function checkContext(live=false){
+    const before=truncated;
+    truncated=readUI('컨텍스트',()=>contextOmitted(live),false);
+    refreshIndicators();
+    // A missing toast library must never block prompt delivery with a modal.
+    if(live&&!before&&!warningButton.hidden)explainContext(false);
+}
+function refreshIndicators(){
+    const s=settings(),warn=truncated&&s.contextWarning!==false;
+    warningButton.hidden=floatWarning.hidden=!warn;
+    if(panelWarning)panelWarning.hidden=!warn;
+    const count=s.tracker===false?'':String(readUI('월드인포',()=>gen.lastActive().length,0));
+    const text=count?'월드인포 · 이번 응답 '+count+'개':'월드인포 · 추적 꺼짐';
+    for(const badge of [floatCount,barLabels[5]]){
+        badge.hidden=!count;
+        if(badge.textContent!==count)badge.textContent=count;
+    }
+    const book=barButtons[5];
+    book.title=text;book.setAttribute('aria-label',text);
+    fab.title='채팅 리모컨 · '+text+(warn?' · '+warningText:'');
+    fab.setAttribute('aria-label',fab.title);
+}
+function syncTheme(){
+    let theme=settings().theme;
+    if(!['light','dark'].includes(theme)){
+        const style=globalThis.getComputedStyle?.(document.body);
+        // Body text, not the chat wallpaper, indicates which contrast the host uses.
+        const text=style?.getPropertyValue?.('--SmartThemeBodyColor')?.trim();
+        const rgb=(text?.startsWith('rgb')?text:style?.color)?.match(/[\d.]+/g);
+        const dark=rgb?.length>=3?rgb[0]*.299+rgb[1]*.587+rgb[2]*.114>145:
+            globalThis.matchMedia?.('(prefers-color-scheme: dark)').matches;
+        theme=dark?'dark':'light';
+    }
+    for(const target of [host,dock,qrLauncher,qrDrawer]){
+        if(target&&target.dataset.theme!==theme)target.dataset.theme=theme;
+    }
+}
+function panelInset(){
+    if(!panel||panel.hidden)return;
+    const bottom=dock.hidden?0:dock.getBoundingClientRect().bottom-(window.visualViewport?.offsetTop||0);
+    host.style.setProperty('--inset',(bottom>0?Math.ceil(bottom)+16:10)+'px');
+}
 function refreshBar(){
     if(!host)return;
     const s=settings(),top=Number.isFinite(s.top)?Math.max(0,Math.min(s.top,150)):44;
@@ -326,6 +404,9 @@ function refreshBar(){
     fold.title=folded?'탑바 펼치기':'탑바 접기';
     fold.setAttribute('aria-label',fold.title);
     fold.setAttribute('aria-expanded',String(!folded));
+    syncTheme();
+    refreshIndicators();
+    panelInset();
     if(dock.hidden||folded)return;
     const display=(id,name)=>s.aliases?.[JSON.stringify([id,name])]||name;
     const connection=readUI('연결',profile);
@@ -341,15 +422,15 @@ function refreshBar(){
         lastPortrait=photo;
     }
     const items=['홈',display(1,readUI('모델',model))||'모델',display(2,readUI('프리셋',preset))||'프리셋',
-        readUI('페르소나',()=>ctx().name1)||'페르소나','캐릭터',readUI('월드인포',()=>gen.lastActive().length,0),'QR','기록','설정'];
+        readUI('페르소나',()=>ctx().name1)||'페르소나','캐릭터',null,'QR','기록','설정'];
     const hidden=Array.isArray(s.hide)?s.hide:[];
     profileBtn.hidden=hidden.includes(1);
     barButtons.forEach((b,i)=>{
         b.hidden=i!==0&&(hidden.includes(i)||(i===6&&!!qrLauncher?.isConnected));
         const label=String(items[i]);
-        if(barLabels[i].textContent!==label){
+        if(i!==5&&barLabels[i].textContent!==label){
             barLabels[i].textContent=label;
-            b.title=i===5?'월드인포 · 이번 응답 '+label+'개':tabs[i]===label?label:tabs[i]+' · '+label;
+            b.title=tabs[i]===label?label:tabs[i]+' · '+label;
             b.setAttribute('aria-label',b.title);
         }
         b.classList.toggle('on',!panel.hidden&&i===tab);
@@ -393,7 +474,9 @@ function switchRoom(){
     hideQuick();
     if(!dock.isConnected)mountDock();
     setQrOpen(false);mountQr();
+    awaitingPrompt='';truncated=false;
     close(true);
+    checkContext();
     if(!readUI('채팅 조회',key))return;
     const s=settings(),r=current();
     if(r?.manual){managed=false;return;}
@@ -414,7 +497,13 @@ function switchRoom(){
     });
 }
 function home(){
-    const p=box('이 채팅의 설정');
+    const p=box('');p.classList.add('home-summary');
+    const line=row(p);
+    node('strong',line,'이 채팅의 설정','grow');
+    node('small',line,'자동 복원');
+    switchButton(line,'자동 복원',!room().manual,on=>{
+        room().manual=!on;managed=on;if(on)remember();save();
+    });
     const connection=readUI('연결',profile);
     const summary=node('div',p,'','overview-links');
     const icons=['','plug','preset','person','card','book','bolt'];
@@ -425,15 +514,13 @@ function home(){
         [5,'활성 '+(gen.lastActive().length||0)+' · 수정 '+Object.keys(room().entries||{}).length+' · 추가 '+(room().added?.length||0)],
         [6,readUI('QR',()=>globalThis.quickReplyApi?.listChatSets?.().join(', '))||'세트 관리']]){
         const link=button(summary,'',()=>open(i),'summary-link');
-        icon(link,icons[i]);node('strong',link,tabs[i]);
+        icon(link,icons[i]);node('strong',link,i===6?'빠른 답장':tabs[i]);
         node('span',link,t,'summary-value');
         icon(link,'down');
     }
     const actions=node('div',p,'','wrap');
     button(actions,'현재 조합 기억',()=>{room().manual=false;managed=true;remember();save();rerender('저장했어요.');},'primary');
-    button(actions,room().manual?'자동 복원 꺼짐':'자동 복원 켜짐',()=>{room().manual=!room().manual;managed=!room().manual;if(managed)remember();save();rerender();},room().manual?'':'on');
-    hint(p,'리모컨에서 전환한 연결·모델·프리셋·페르소나를 기억해요. 실리태번에서 직접 변경한 조합은 여기서 저장하세요.');
-    const fav=box('즐겨찾기');
+    const fav=box('즐겨찾기');fav.classList.add('favorites');
     try{shortcuts(fav);}catch(e){record('즐겨찾기',e);hint(fav,'일부 즐겨찾기를 불러오지 못했어.');}
     if(settings().stars.length){
         try{qrList(fav,true);}catch(e){record('QR',e);hint(fav,'QR을 불러오지 못했어.');}
@@ -688,7 +775,7 @@ function mountEditorButtons(){
             b.id=person?'remote-persona-versions':'remote-character-versions';
             b.title=person?'페르소나 대체 설명':'캐릭터 대체 설명';
             b.setAttribute('aria-label',b.title);
-            b.style.cssText='flex:none;align-self:center;margin-inline-start:3px;min-width:28px;min-height:28px;padding:3px 5px;font-size:var(--mainFontSize,1rem)';
+            b.style.cssText='flex:none;align-self:center;margin-inline-start:3px;min-width:28px;min-height:28px;padding:3px 5px;font-size:var(--mainFontSize,1rem);background:color-mix(in srgb,#cd7c38 20%,transparent);border-color:#c37946';
             node('i',b,'','fa-solid fa-copy').setAttribute('aria-hidden','true');
             editorButtons.set(person,b);
         }
@@ -714,7 +801,7 @@ function showAlternates({person,base,edit,versions,id,choices,refresh,guard,canR
     function dismiss(){
         if(!canLeave())return;
         releaseAlternates();
-        view.remove();
+        plus.remove();view.remove();
         for(const el of previous)el.hidden=false;
         page.scrollTop=scroll;
         trigger.focus?.({preventScroll:true});
@@ -729,7 +816,7 @@ function showAlternates({person,base,edit,versions,id,choices,refresh,guard,canR
     },{root:page}):null;
     altView={observer,dismiss,canLeave};
     action(top,'back','설명 편집으로 돌아가기',dismiss);
-    node('strong',top,person?'페르소나 대체 설명':'캐릭터 대체 설명','grow');
+    node('strong',top,'버전 목록','grow');
     const native=!person&&document.querySelector?.('#description_div .alt_alt_descriptions_button');
     if(native)button(top,'원본 관리 ↗',()=>{
         guard();
@@ -738,7 +825,7 @@ function showAlternates({person,base,edit,versions,id,choices,refresh,guard,canR
         if(note.value!==(edit.note||'')&&!confirm('이 방의 추가 설명을 저장하지 않고 나갈까?'))return;
         close(true);native.click();
     },'plain');
-    action(top,'plus','대체 설명 추가',()=>create(text.value,name.value.trim()),'primary');
+    const plus=headerAction('plus','대체 설명 추가',()=>create(text.value,name.value.trim()),'primary');
     const list=node('div',view,'','alt-list');
     const current=edit.values?.description??base;
     const active=choices.find(v=>v.description===current&&v.name===edit.name)
@@ -755,7 +842,7 @@ function showAlternates({person,base,edit,versions,id,choices,refresh,guard,canR
     function add(version,fresh=false){
         const remote=version.source==='Remote',original=version.source==='원본';
         const selected=!fresh&&(version===active||version.source==='이 방'||(!active&&original&&current===base));
-        let savedKey=fresh?null:JSON.stringify(version.name);
+        let editButton,savedKey=fresh?null:JSON.stringify(version.name);
         const item=node('section',list,'','alt-card'+(selected?' active':''));
         const head=row(item);
         const title=input(head,null,version.name);
@@ -771,7 +858,15 @@ function showAlternates({person,base,edit,versions,id,choices,refresh,guard,canR
             page.scrollTop=scroll;
             apply(original?'':title.value.trim(),original?{}:{description:body.value},'이 방의 설명을 바꿨어.');
         },'alt-use');
+        use.hidden=selected;
         if(remote){
+            editButton=action(head,'edit','대체 설명 편집',()=>{
+                item.classList.add('editing');editButton.hidden=true;
+                body.readOnly=title.readOnly=false;body.focus();
+            });
+            editButton.classList.add('edit-version');editButton.hidden=fresh;
+            item.classList.toggle('editing',fresh);
+            title.readOnly=!fresh;
             action(head,'trash','대체 설명 삭제',()=>{
                 guard();
                 if(!confirm(savedKey?'이 Remote 공용 버전을 삭제할까? 이미 적용한 방의 설명은 유지돼.':'새 버전을 버릴까?'))return;
@@ -780,7 +875,7 @@ function showAlternates({person,base,edit,versions,id,choices,refresh,guard,canR
             },'warn');
         }else action(head,'copy','Remote에 복사해서 편집',()=>create(body.value,version.name));
         const body=input(item,null,version.description,true);
-        body.rows=4;body.readOnly=!remote;
+        body.rows=3;body.readOnly=!fresh;
         body.setAttribute('aria-label','대체 설명 본문');
         const meta=row(item);
         node('small',meta,version.source,'grow');
@@ -799,6 +894,10 @@ function showAlternates({person,base,edit,versions,id,choices,refresh,guard,canR
             title.value=label;
             dirty.delete(item);
             saveButton.hidden=true;
+            item.classList.remove('editing');
+            body.readOnly=title.readOnly=true;
+            editButton.hidden=false;
+            use.hidden=item.classList.contains('active')&&body.value===current;
             use.textContent='적용';
             if(selected&&body.value!==current){
                 item.classList.remove('active');
@@ -817,7 +916,7 @@ function showAlternates({person,base,edit,versions,id,choices,refresh,guard,canR
             }catch{if(ticket===sequence)tokens.textContent=value.length+'자';}
         }
         function changed(){
-            dirty.add(item);saveButton.hidden=false;use.textContent='저장 후 적용';
+            dirty.add(item);use.hidden=false;saveButton.hidden=false;use.textContent='저장 후 적용';
         }
         if(remote){
             saveButton.hidden=!fresh;
@@ -997,10 +1096,11 @@ function refreshBooks(ui){
     draw();
 }
 function bookSwitch(parent,r,name,ui){
-    switchButton(parent,bookName(name)+' · 책 전체',!r.excluded?.includes(name),on=>{
+    const toggle=switchButton(parent,bookName(name)+' · 책 전체',!r.excluded?.includes(name),on=>{
         setMembership(r,'excluded',name,!on);
         refreshBooks(ui);
     });
+    icon(toggle,'power');
 }
 // Read link metadata directly. An empty book has no rows in getSortedEntries().
 function baseBooks(c){
@@ -1048,6 +1148,7 @@ function manageBooks(r,ui,rev){
         };
         q.oninput();
     }else hint(p,available.size?'모든 책이 연결돼 있어.':'추가할 월드인포 책이 없어.');
+    caption.textContent=linked.size+'권 · '+[...linked].filter(n=>!r.excluded?.includes(n)).length+'권 사용 중';
     const list=box('연결된 책 · '+linked.size);
     if(!linked.size)hint(list,'연결된 책이 없어. 위에서 책을 골라 +를 눌러 줘.');
     for(const name of linked){
@@ -1057,6 +1158,7 @@ function manageBooks(r,ui,rev){
         if(manual)sources.unshift('추가 연결');
         if(local)sources.push('전용 엔트리 '+r.added.length+'개');
         else if(!available.has(name))sources.push('원본 없음');
+        icon(line,manual?'person':'book');
         const label=flex(line,bookName(name));
         node('small',label,sources.join(' · '));
         if(manual)action(line,'close',name+' · 추가 연결 해제',()=>{
@@ -1092,8 +1194,7 @@ async function lore(rev){
         const b=button(filters,v,()=>{view=v;open(5);},v===view?'on':'');
         if(v===view)b.setAttribute('aria-current','page');
     }
-    const add=button(filters,'',()=>editLore(gen.newEntry(),true),'add');
-    icon(add,'plus');add.title='이 채팅에 엔트리 추가';add.setAttribute('aria-label',add.title);
+    headerAction('plus','이 채팅에 엔트리 추가',()=>editLore(gen.newEntry(),true),'add primary');
     if(r.added?.length===0){
         clearLocalBook(r);
         save();
@@ -1137,8 +1238,8 @@ async function lore(rev){
     const search=node('div',find,'','search-field');
     icon(search,'search');
     const q=input(search,null,ui.query);
-    q.type='search';q.placeholder='제목 · 키워드 · 본문';q.setAttribute('aria-label','엔트리 검색');
-    const pick=select(find,null,[['','모든 책 ('+names.length+')'],...names.map(n=>[n,bookName(n)])],ui.book,v=>{
+    q.type='search';q.placeholder='엔트리 검색';q.setAttribute('aria-label','엔트리 검색');
+    const pick=select(find,null,[['','모든 책'],...names.map(n=>[n,bookName(n)])],ui.book,v=>{
         ui.book=v;
         if(v)ui.expanded.set(v,true);
         refresh();
@@ -1183,6 +1284,7 @@ async function lore(rev){
             if(!rows.length)continue;
             groups.push([name,rows]);count+=rows.length;
         }
+        caption.textContent=groups.length+'권 · '+count+'개';
         if(!count){
             const empty=node('div',list,'','empty');
             icon(empty,'book');
@@ -1198,31 +1300,35 @@ async function lore(rev){
             }
             return;
         }
-        const overview=node('div',list,'','overview');
-        node('span',overview,groups.length+'권 · '+count+'개');
+        let updateFold;
         const searching=!!(query||ui.filter||ui.power);
         const defaults=searching||scope!=='전체'||count<=40;
         const opened=(name,i)=>ui.expanded.get(name)??(i===0||(defaults&&i<6));
         if(groups.length>1){
             const anyOpen=()=>groups.some(([n],i)=>opened(n,i));
-            button(overview,anyOpen()?'모두 접기':'모두 펼치기',()=>{
+            const foldBooks=action(caption,'down','모두 접기',()=>{
                 const next=!anyOpen();
                 for(const [n] of groups)ui.expanded.set(n,next);
                 render();
-            },'plain');
+            },'fold-books');
+            updateFold=()=>{
+                const any=anyOpen();
+                foldBooks.title=any?'모두 접기':'모두 펼치기';
+                foldBooks.setAttribute('aria-label',foldBooks.title);
+                foldBooks.setAttribute('aria-expanded',String(any));
+            };
+            updateFold();
         }
         groups.forEach(([name,rows],i)=>{
             const section=node('section',list,'','book');
             const excluded=r.excluded?.includes(name);
+            section.classList.toggle('muted',!!excluded);
             const bar=node('div',section,'','book-bar');
             const header=button(bar,'',()=>{
                 const next=body.hidden;
                 ui.expanded.set(name,next);
                 expand(next);
-                if(groups.length>1){
-                    const any=groups.some(([n],j)=>opened(n,j));
-                    overview.children[1].textContent=any?'모두 접기':'모두 펼치기';
-                }
+                updateFold?.();
             },'book-heading');
             icon(header,'down');icon(header,'book');
             node('span',header,bookName(name),'book-title');
@@ -1297,6 +1403,7 @@ function editLore(e,fresh=false){
     revision++;
     main.onscroll=null;
     main.scrollTop=0;
+    panelTitle.querySelector('.add')?.remove();caption.textContent='';
     main.classList.remove('lore');
     main.replaceChildren();
     const back=button(main,'',()=>open(5),'back');
@@ -1415,16 +1522,20 @@ function qrList(p,onlyStars=false,drawer=false){
     if(!onlyStars){
         p.classList.add('qr');
         const tools=node('div',p,'','qr-tools');
-        const picker=select(tools,null,[['','모든 세트'],...sets],ui.set,v=>{
+        const heading=drawer?node('div',tools,'','row qr-head'):null;
+        if(drawer)node('strong',heading,'빠른 답장','grow');
+        const filters=node('div',tools,'','find');
+        const field=node('div',filters,'','search-field');icon(field,'search');
+        const picker=select(filters,null,[['','모든 세트'],...sets],ui.set,v=>{
             ui.set=v;render();body.scrollTop=0;
         });
         picker.setAttribute('aria-label','QR 세트 선택');
-        const search=input(tools,null,ui.query);
-        search.type='search';search.placeholder='QR 이름 검색';
+        const search=input(field,null,ui.query);
+        search.type='search';search.placeholder='QR 검색';
         search.setAttribute('aria-label','세트 · QR 이름 검색');
-        search.oninput=()=>{ui.query=search.value;filter();body.scrollTop=0;};
+        search.oninput=()=>{ui.query=search.value;collapsed.clear();filter();body.scrollTop=0;};
         if(drawer)p.classList.add('drawer-content');
-        action(tools,'folderPlus','새 QR 세트 만들기',async b=>{
+        const createSet=async b=>{
             const n=prompt('새 QR 세트 이름')?.trim();
             if(!n)return;
             if(api.listSets().includes(n))throw Error('같은 이름의 세트가 있어.');
@@ -1434,24 +1545,29 @@ function qrList(p,onlyStars=false,drawer=false){
                 if(!b.isConnected)return;
                 ui.set=n;ui.query='';reload();
             }finally{b.disabled=false;}
-        });
-        if(drawer)action(tools,'close','QR 닫기',()=>setQrOpen(false));
+        };
+        if(drawer){
+            action(heading,'folderPlus','새 QR 세트 만들기',createSet);
+            action(heading,'close','QR 닫기',()=>setQrOpen(false));
+        }else headerAction('folderPlus','새 QR 세트 만들기',createSet,'create-set');
     }
     const list=node('div',p,'','qr-list');
-    const groups=[];
+    const groups=[],collapsed=new Set();
     const empty=hint(p,'');
     function filter(){
         const term=ui.query.trim().toLocaleLowerCase();
         let found=false;
-        for(const {set,heading,lines} of groups){
-            const entire=!term||set.includes(term);
+        for(const {set,heading,lines,wrap,expander} of groups){
+            const open=!collapsed.has(set);
+            expander?.setAttribute('aria-expanded',String(open));
+            const entire=!term||set.toLocaleLowerCase().includes(term);
             let match=false;
             for(const line of lines){
                 const visible=entire||line.dataset.search.includes(term);
-                if(line.hidden===visible)line.hidden=!visible;
+                line.hidden=!visible||!open;
                 if(visible)match=true;
             }
-            if(heading)heading.hidden=!match&&!entire;
+            if(heading)wrap.hidden=heading.hidden=!match&&!entire;
             if(match||(heading&&entire))found=true;
         }
         empty.hidden=found;
@@ -1464,12 +1580,17 @@ function qrList(p,onlyStars=false,drawer=false){
         for(const set of ui.set?[ui.set]:sets){
             const replies=onlyStars?starPairs.filter(([n])=>n===set).map(([,id])=>api.getQrByLabel(set,id)):
                 api.getSetByName?.(set)?.qrList||api.listQuickReplies(set).map(label=>api.getQrByLabel(set,label));
-            const info={set:set.toLocaleLowerCase(),lines:[]};
+            const info={set,lines:[]};
             groups.push(info);
             if(!onlyStars){
-                const group=node('div',list,'','qr-set');
+                info.wrap=node('div',list,'','qr-group');
+                const group=node('div',info.wrap,'','qr-set');
                 info.heading=group;
-                node('strong',group,set,'grow');
+                info.expander=button(group,'',()=>{
+                    if(collapsed.has(info.set))collapsed.delete(info.set);else collapsed.add(info.set);
+                    filter();
+                },'grow qr-name');
+                icon(info.expander,'down');node('strong',info.expander,set);
                 const mode=(label,on,fn)=>{
                     const b=button(group,label+' '+(on?'ON':'OFF'),async()=>{await fn();if(b.isConnected)render();},on?'on':'');
                     b.setAttribute('aria-pressed',String(on));b.setAttribute('aria-label',set+' · '+label);
@@ -1482,7 +1603,7 @@ function qrList(p,onlyStars=false,drawer=false){
                 if(!qr)continue;
                 const label=qr.label||qr.title||set;
                 const k=JSON.stringify([set,qr.id??qr.label]),star=stars.has(k);
-                const line=node('div',list,'','qr-row');
+                const line=node('div',info.wrap||list,'','qr-row');
                 line.dataset.search=[qr.label,qr.title].join(' ').toLocaleLowerCase();
                 info.lines.push(line);
                 const fav=button(line,star?'★':'☆',()=>{
@@ -1512,6 +1633,7 @@ function qrList(p,onlyStars=false,drawer=false){
     render();
 }
 function editQr(api,set,qr,drawer=false){
+    if(!drawer)panelTitle.querySelector('.create-set')?.remove();
     const body=drawer?qrBody:main;
     const back=()=>drawer?setQrOpen(true):open(tab);
     const done=()=>drawer?setQrOpen(true):open(6);
@@ -1591,38 +1713,66 @@ function historyPage(){
     more();
     if(!count)hint(box('응답별 생성 기록'),'설치 후 생성한 응답과 스와이프가 여기에 표시돼요.');
 }
+let settingsTab=0;
 function optionsPage(){
-    const s=settings(),p=box('화면');
+    const s=settings();
+    const nav=node('div',main,'','lore-tabs settings-tabs');
+    const sections=['화면','탑바','저장 및 복원'].map((name,i)=>{
+        const b=button(nav,name,()=>{settingsTab=i;open(8);},i===settingsTab?'on':'');
+        if(i===settingsTab)b.setAttribute('aria-current','page');
+        const section=node('div',main,'','options');
+        section.hidden=i!==settingsTab;
+        return section;
+    });
+    const [display,barOptions,storage]=sections;
+    const p=box('화면 구성',display);
+    const floating=box('플로팅 아이콘',display);
     const layout=node('div',p,'','inline-field');
     select(layout,'표시 방식',[['both','탑바 + 플로팅'],['bar','탑바만'],['float','플로팅만']],s.mode,v=>{s.mode=v;s.fold=false;position();refreshBar();save();});
-    action(layout,'undo','플로팅 아이콘 다시 표시 · 위치 초기화',()=>{
-        if(s.mode==='bar')s.mode='both';
-        delete s.pos;s.size=44;
-        position();refreshBar();save();rerender('패널을 닫으면 오른쪽 아래에 아이콘이 보여.');
-    });
     select(node('div',p,'','inline-field'),'탑바 위치',[['inline','채팅 바로 위'],['fixed','화면 위에 고정']],s.placement||'inline',v=>{
         s.placement=v;mountDock();refreshBar();save();rerender();
     });
-    for(const [k,label,value,min,max] of [['size','플로팅 크기',44,30,72],['top','탑바 위 여백',44,0,150]]){
-        if(k==='top'&&dock.className==='inline')continue;
-        const slider=input(node('div',p,'','inline-field'),label,s[k]??value);
-        slider.type='range';slider.min=min;slider.max=max;
-        slider.oninput=()=>{s[k]=Number(slider.value);save();position();refreshBar();};
-    }
     select(node('div',p,'','inline-field'),'QR 버튼 위치',[['input','입력창 왼쪽'],['bar','탑바']],s.qrPlacement||'input',v=>{
         s.qrPlacement=v;
         if(v==='bar')s.hide=s.hide?.filter(i=>i!==6);
         mountQr();save();rerender();
     });
-    node('label',p,'탑바에 표시할 항목');
-    const row=node('div',p,'','wrap');
+    select(node('div',p,'','inline-field'),'테마',[['auto','실리태번에 맞춤'],['light','라이트'],['dark','다크']],s.theme||'auto',v=>{
+        s.theme=v;syncTheme();save();
+    });
+    const warning=node('div',p,'','inline-field');
+    flex(warning,'컨텍스트 누락 알림');
+    switchButton(warning,'컨텍스트 누락 알림',s.contextWarning!==false,v=>{
+        s.contextWarning=v;refreshIndicators();save();
+    });
+    for(const [k,label,value,min,max] of [['size','크기',36,26,72],['top','탑바 위 여백',44,0,150]]){
+        if(k==='top'&&dock.className==='inline')continue;
+        const wrap=node('div',k==='size'?floating:barOptions,'','slider');
+        const title=node('div',wrap,'','row');
+        flex(title,label);
+        const out=node('strong',title,(s[k]??value)+' px');
+        const slider=input(wrap,null,s[k]??value);
+        slider.type='range';slider.min=min;slider.max=max;slider.value=s[k]??value;
+        slider.setAttribute('aria-label',k==='size'?'플로팅 크기':label);
+        slider.oninput=()=>{
+            s[k]=Number(slider.value);out.textContent=s[k]+' px';save();position();refreshBar();
+        };
+    }
+    const reset=action(floating,'undo','플로팅 아이콘 다시 표시 · 위치 초기화',()=>{
+        if(s.mode==='bar')s.mode='both';
+        delete s.pos;s.size=36;
+        position();refreshBar();save();rerender('패널을 닫으면 오른쪽 아래에 아이콘이 보여.');
+    },'reset');
+    node('span',reset,'크기 · 위치 초기화');
+    diagnostics(display);
+    const shown=box('탑바에 표시할 항목',barOptions);
+    const row=node('div',shown,'','wrap');
     tabs.forEach((name,i)=>{
         if(!i||(i===6&&qrLauncher?.isConnected))return;
         const visible=!s.hide?.includes(i);
         button(row,name,()=>{s.hide=visible?[...(s.hide||[]),i]:s.hide.filter(x=>x!==i);save();rerender();},visible?'on':'');
     });
-    diagnostics(p);
-    const alias=box('탑바에 표시할 이름');
+    const alias=box('탑바에 표시할 이름',barOptions);
     for(const [id,title,value] of [[1,'모델',readUI('모델',model)],[2,'프리셋',readUI('프리셋',preset)]]){
         if(!value)continue;
         const k=JSON.stringify([id,value]);
@@ -1630,12 +1780,12 @@ function optionsPage(){
         el.placeholder='원래 이름 사용';
         el.onchange=()=>{(s.aliases??={})[k]=el.value.trim();save();refreshBar();};
     }
-    const group=box('저장 및 복원');
+    const group=box('저장 및 복원',storage);
     for(const [flag,label] of [['history','생성 기록'],['tracker','월드인포 추적']]){
         const line=node('div',group,'','row');
         flex(line,label);
         const on=s[flag]!==false;
-        switchButton(line,label,on,v=>{s[flag]=v;save();});
+        switchButton(line,label,on,v=>{s[flag]=v;refreshIndicators();save();});
     }
     hint(group,'기록을 꺼도 기존 기록과 이 방에서 수정한 내용은 유지돼요.');
     node('label',group,'채팅 전환 시 자동 복원할 항목');
@@ -1655,22 +1805,38 @@ function optionsPage(){
         }
     },'warn');
 }
+let panelTitle,caption,menu,menuButton;
+function headerAction(symbol,label,fn,cls){
+    const b=action(null,symbol,label,fn,cls);
+    panelTitle.insertBefore(b,panelTitle.children[panelTitle.children.length-1]);
+    return b;
+}
+function toggleMenu(){
+    menu.hidden=!menu.hidden;
+    menuButton.setAttribute('aria-expanded',String(!menu.hidden));
+    if(menu.hidden)menuButton.focus();
+    else menu.children[tab].focus();
+}
 function draw(){
     releaseAlternates();
     refreshPersons=null;
     const rev=++revision;
     panel.replaceChildren();
-    const head=node('header',panel),brand=flex(head,'');
-    node('b',brand,tabs[tab]);
-    const caption=node('small',brand);
-    action(head,'close','닫기',close);
-    const nav=node('nav',panel);
+    panelTitle=node('header',panel);
+    const brand=flex(panelTitle,'');
+    const pageTitle=['리모컨','모델','프리셋','페르소나 설명','캐릭터 설명','월드인포','빠른 답장','기록','설정'][tab];
+    menuButton=button(brand,pageTitle,toggleMenu,'page-title');
+    icon(menuButton,'down');
+    menuButton.setAttribute('aria-label',pageTitle+' · 메뉴');
+    menuButton.setAttribute('aria-expanded','false');
+    caption=node('small',brand);
+    panelWarning=action(panelTitle,'alert',warningText,()=>explainContext(),'panel-alert');
+    action(panelTitle,'close','닫기',close);
+    menu=node('nav',panel);menu.hidden=true;
     tabs.forEach((t,i)=>{
-        const b=button(nav,t,()=>open(i),tab===i?'on':'');
+        const b=button(menu,t,()=>open(i),tab===i?'on':'');
         if(i===tab)b.setAttribute('aria-current','page');
     });
-    const active=nav.children[tab];
-    nav.scrollLeft=active.offsetLeft-(nav.clientWidth-active.offsetWidth)/2;
     main=node('main',panel);
     foot=node('footer',panel);
     foot.setAttribute('aria-live','polite');
@@ -1687,7 +1853,8 @@ function draw(){
         diagnostics(p);
         status('다른 탭을 열거나 다시 시도해 줘.',true);
     };
-    caption.textContent=readUI('채팅 제목',title,'채팅 리모컨');
+    caption.textContent=readUI('화면 제목',()=>tab===3?ctx().name1:tab===4?card()?.name:tab===0?title():'');
+    if(tab===8)status('화면 설정은 모든 채팅에 적용');
     readUI('탑바',refreshBar);
     try{
         if(tab!==8&&!key())return hint(box('채팅 리모컨'),'먼저 채팅방을 열어 주세요.');
@@ -1704,6 +1871,7 @@ function position(){
     const valid=Array.isArray(pos)&&pos.length===2&&pos.every(Number.isFinite);
     const x=valid?pos[0]*w:w-size-14, y=valid?pos[1]*h:h*0.82-size;
     fab.style.left=Math.max(6,Math.min(w-size-6,x))+'px';
+    panelInset();
     fab.style.top=Math.max(6,Math.min(h-size-6,y))+'px';
 }
 function draggable(){
@@ -1740,6 +1908,7 @@ function listen(name,fn){
 }
 function escape(e){
     if(e.key!=='Escape')return;
+    if(!panel.hidden&&menu&&!menu.hidden){e.stopPropagation();toggleMenu();return;}
     if(altView){e.stopPropagation();altView.dismiss();return;}
     if(qrDrawer&&!qrDrawer.hidden){e.stopPropagation();setQrOpen(false);qrButton.focus();}
     else if(!quick.hidden){e.stopPropagation();hideQuick();profileBtn.focus();}
@@ -1747,7 +1916,7 @@ function escape(e){
 }
 function addStyles(scope){
     const css=node('link',scope);
-    css.rel='stylesheet';css.href=new URL('./style.css?v=0.6.2',import.meta.url).href;
+    css.rel='stylesheet';css.href=new URL('./style.css?v=0.7.0',import.meta.url).href;
     css.onerror=()=>{if(css.isConnected)fail(Error('리모컨 스타일을 불러오지 못했어. 새로고침해 줘.'));};
 }
 export function onEnable(){
@@ -1764,11 +1933,18 @@ export function onEnable(){
     buildBar();
     fab=node('button',root);fab.id='float';fab.type='button';fab.title='Remote';fab.setAttribute('aria-label','채팅 리모컨');
     fab.innerHTML='<svg viewBox="0 0 24 24"><path d="M3 6h3m6 0h9M3 12h10m6 0h2M3 18h3m6 0h9"/><circle cx="9" cy="6" r="2.5"/><circle cx="16" cy="12" r="2.5"/><circle cx="9" cy="18" r="2.5"/></svg>';
+    floatCount=node('span',fab,'','count');
+    floatWarning=icon(fab,'alert');floatWarning.classList.add('float-alert');
     panel=node('div',root);panel.id='panel';panel.hidden=true;panel.setAttribute('aria-label','Remote');
     draggable();position();
     window.addEventListener('resize',position);
     window.visualViewport?.addEventListener('resize',position);
     document.addEventListener('keydown',escape,true);
+    if(typeof ResizeObserver==='function'){
+        const observer=new ResizeObserver(panelInset);
+        observer.observe(dock);
+        listeners.push(()=>observer.disconnect());
+    }
     globalThis.remoteReleaseCard=gen.releaseCard;
     listen('CHAT_CHANGED',switchRoom);
     mountEditorButtons();
@@ -1781,7 +1957,10 @@ export function onEnable(){
         else if(!panel.hidden&&tab===0)rerender();
     });
     listen('GENERATION_STARTED',async(type,opts,dry)=>{if(busy&&!dry)await queue;});
-    listen('GENERATION_AFTER_COMMANDS',gen.start);
+    listen('GENERATION_AFTER_COMMANDS',(type,opts,dry)=>{
+        if(!dry)awaitingPrompt=['quiet','impersonate'].includes(type)?'':key();
+        return gen.start(type,opts,dry);
+    });
     listen('WORLDINFO_ENTRIES_LOADED',gen.applyLore);
     const updateTracker=()=>{
         refreshBar();
@@ -1789,13 +1968,22 @@ export function onEnable(){
     };
     listen('WORLDINFO_SCAN_DONE',gen.scanned);
     listen('WORLD_INFO_ACTIVATED',rows=>{if(gen.activated(rows))updateTracker();});
-    listen('GENERATE_AFTER_DATA',(data,dry)=>{if(gen.promptReady(data,dry))updateTracker();});
+    listen('GENERATE_AFTER_DATA',(data,dry)=>{
+        if(gen.promptReady(data,dry))updateTracker();
+        if(!dry&&awaitingPrompt&&awaitingPrompt===key()){
+            awaitingPrompt='';
+            checkContext(true);
+        }
+    });
+    listen('MESSAGE_DELETED',()=>checkContext());
+    listen('MORE_MESSAGES_LOADED',()=>checkContext());
     listen('MESSAGE_RECEIVED',(i,t)=>{
         const before=gen.lastActive();
         if(gen.received(i,t)&&before!==gen.lastActive())updateTracker();
         else refreshBar();
     });
-    listen('GENERATION_STOPPED',gen.reset);
+    listen('GENERATION_STOPPED',()=>{awaitingPrompt='';gen.reset();});
+    listen('GENERATION_ENDED',()=>{awaitingPrompt='';});
     for(const event of ['GENERATION_ENDED','CHAT_COMPLETION_PROMPT_READY','GENERATE_AFTER_COMBINE_PROMPTS'])listen(event,gen.finish);
     for(const event of ['PERSONA_CHANGED','OAI_PRESET_CHANGED_AFTER','CONNECTION_PROFILE_LOADED','SETTINGS_UPDATED','MESSAGE_SWIPED'])listen(event,refreshBar);
     switchRoom();
@@ -1814,6 +2002,8 @@ export function onDisable(){
     for(const b of editorButtons.values())b.remove();
     editorButtons.clear();
     dock.remove();dock=strip=quick=profileBtn=profileText=portrait=lastPortrait=null;
+    warningButton=floatCount=floatWarning=panelTitle=caption=menu=menuButton=panelWarning=null;
+    awaitingPrompt='';truncated=false;
     host.remove();host=root=bar=fab=fold=panel=main=foot=null;
 }
 ctx().eventSource.on(ctx().eventTypes.APP_READY,onEnable);

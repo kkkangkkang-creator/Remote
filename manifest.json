@@ -5,7 +5,7 @@
     "optional": [],
     "js": "index.js",
     "author": "kkkangkkang-creator",
-    "version": "0.6.2",
+    "version": "0.7.0",
     "homePage": "https://github.com/kkkangkkang-creator/Remote",
     "auto_update": false,
     "generate_interceptor": "remoteReleaseCard",

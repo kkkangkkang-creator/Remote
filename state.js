@@ -10,7 +10,11 @@ export function settings() {
     const s=ctx().extensionSettings.stRemote ??= {};
     s.rooms??={}; s.versions??={}; s.sets??={}; s.combos??={}; s.stars??=[];
     if(!['both','bar','float'].includes(s.mode))s.mode='both';
-    if(!Number.isFinite(s.size)||s.size<30||s.size>72)s.size=44;
+    if(!s.compactSize){
+        if(s.size===44)s.size=36;
+        s.compactSize=true;
+    }
+    if(!Number.isFinite(s.size)||s.size<26||s.size>72)s.size=36;
     return s;
 }
 export const avatar = () => personas.user_avatar;
