@@ -55,7 +55,7 @@ function diagnostics(parent){
         const available=fn=>typeof fn==='function'?'있음':'없음';
         const rect=panel.getBoundingClientRect();
         report.textContent=[
-            'Remote 0.5.0', '최근 입력 · '+lastInput,
+            'Remote 0.6.0', '최근 입력 · '+lastInput,
             '패널 · '+tabs[tab]+' '+Math.round(rect.width)+'×'+Math.round(rect.height),
             '플로팅 · '+(fab.hidden?'숨김':'표시'),
             '채팅 조회 · '+available(c.getCurrentChatId),
@@ -114,12 +114,15 @@ function details(p,label,text){
 }
 function rerender(message){
     if(!host || panel.hidden || !main)return;
+    if(altView&&!altView.canLeave())return;
     const y=main.scrollTop;
     draw();
     main.scrollTop=y;
     if(message && foot.className!=='error')status(message);
 }
 function open(i,source='패널'){
+    if(altView&&!altView.canLeave())return;
+    setQrOpen(false);
     hideQuick();
     lastInput=source+' · '+tabs[i];
     tab=i;
@@ -127,7 +130,9 @@ function open(i,source='패널'){
     draw();
     main.scrollTop=0;
 }
-function close(){
+function close(force=false){
+    if(force!==true&&altView&&!altView.canLeave())return false;
+    releaseAlternates();
     panel.hidden=true; revision++;refreshPersons=null;
     panel.replaceChildren(); main=foot=null;
     refreshBar();
@@ -186,6 +191,7 @@ function shortcuts(p){
 
 const title=()=>ctx().getCurrentChatId()||'채팅을 선택해 주세요';
 const glyphs={
+    stagger:'M3 5h13M8 12h13M3 19h13',
     folderPlus:'M3 6q0-2 2-2h5l2 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2z M9 13h6m-3-3v6',
     trash:'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
     edit:'M14 5l5 5M4 15 16.5 2.5a1.5 1.5 0 0 1 2 0l3 3a1.5 1.5 0 0 1 0 2L9 20l-6 1z',
@@ -228,10 +234,11 @@ function hideQuick(){
     quick.replaceChildren();
 }
 function quickProfile(){
+    setQrOpen(false);
     if(!quick.hidden)return hideQuick();
     const choices=readUI('연결 목록',profiles,[]);
     if(!choices.length)return open(1,'연결');
-    if(!panel.hidden)close();
+    if(!panel.hidden&&close()===false)return;
     quick.hidden=false;
     profileBtn.setAttribute('aria-expanded','true');
     icon(quick,'plug');
@@ -339,7 +346,7 @@ function refreshBar(){
     const hidden=Array.isArray(s.hide)?s.hide:[];
     profileBtn.hidden=hidden.includes(1);
     barButtons.forEach((b,i)=>{
-        b.hidden=i!==0 && hidden.includes(i);
+        b.hidden=i!==0&&(hidden.includes(i)||(i===6&&!!qrLauncher?.isConnected));
         const label=String(items[i]);
         if(barLabels[i].textContent!==label){
             barLabels[i].textContent=label;
@@ -386,7 +393,8 @@ function switchRoom(){
     if(!host)return;
     hideQuick();
     if(!dock.isConnected)mountDock();
-    close();
+    setQrOpen(false);mountQr();
+    close(true);
     if(!readUI('채팅 조회',key))return;
     const s=settings(),r=current();
     if(r?.manual){managed=false;return;}
@@ -645,6 +653,152 @@ function personaPicker(){
     if(ctx().mainApi!=='openai'||Number(ctx().powerUserSettings.persona_description_position)!==0)
         hint(p,'설명 교체는 채팅 완성의 프롬프트 방식에서 지원해. 그 외에는 추가 설명만 적용돼.');
 }
+let altView;
+function releaseAlternates(){
+    altView?.observer?.disconnect();
+    altView=null;
+}
+function showAlternates({person,base,edit,versions,id,choices,refresh,guard,canReplace,apply,text,name,note,trigger}){
+    guard();
+    const page=main,scroll=page.scrollTop;
+    const previous=Array.from(page.children).filter(el=>!el.hidden);
+    for(const el of previous)el.hidden=true;
+    const view=node('div',page,'','alternates');
+    const top=node('div',view,'','alt-header');
+    const dirty=new Set();
+    function canLeave(except){
+        return ![...dirty].some(el=>el!==except)||confirm('저장하지 않은 버전 편집을 닫을까?');
+    }
+    function dismiss(){
+        if(!canLeave())return;
+        releaseAlternates();
+        view.remove();
+        for(const el of previous)el.hidden=false;
+        page.scrollTop=scroll;
+        trigger.focus?.({preventScroll:true});
+        status('현재 채팅에 적용');
+    }
+    const counters=new WeakMap();
+    const observer=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
+        for(const e of entries)if(e.isIntersecting){
+            observer.unobserve(e.target);
+            counters.get(e.target)?.();
+        }
+    },{root:page}):null;
+    altView={observer,dismiss,canLeave};
+    action(top,'back','설명 편집으로 돌아가기',dismiss);
+    node('strong',top,person?'페르소나 대체 설명':'캐릭터 대체 설명','grow');
+    const native=!person&&document.querySelector?.('#description_div .alt_alt_descriptions_button');
+    if(native)button(top,'원본 관리 ↗',()=>{
+        guard();
+        if(!native.isConnected)throw Error('원본 확장 버튼을 찾을 수 없어.');
+        if(!canLeave()||!canReplace())return;
+        if(note.value!==(edit.note||'')&&!confirm('이 방의 추가 설명을 저장하지 않고 나갈까?'))return;
+        close(true);native.click();
+    },'plain');
+    action(top,'plus','대체 설명 추가',()=>create(text.value,name.value.trim()),'primary');
+    const list=node('div',view,'','alt-list');
+    const current=edit.values?.description??base;
+    const active=choices.find(v=>v.description===current&&v.name===edit.name)
+        ||(current!==base&&choices.find(v=>v.description===current));
+    function create(description,title){
+        const label=Object.hasOwn(versions,JSON.stringify(title))?title+' 복사본':title;
+        const item=add({source:'Remote',name:label,description},true);
+        list.insertBefore(item,list.firstChild);
+        page.scrollTop=0;
+        const field=item.querySelector?.('input');
+        field?.focus({preventScroll:true});
+        field?.select();
+    }
+    function add(version,fresh=false){
+        const remote=version.source==='Remote',original=version.source==='원본';
+        const selected=!fresh&&(version===active||version.source==='이 방'||(!active&&original&&current===base));
+        let savedKey=fresh?null:JSON.stringify(version.name);
+        const item=node('section',list,'','alt-card'+(selected?' active':''));
+        const head=row(item);
+        const title=input(head,null,version.name);
+        title.readOnly=!remote;
+        title.placeholder='버전 이름';
+        title.setAttribute('aria-label','대체 설명 이름');
+        if(selected)node('span',head,'✓ 적용 중','alt-active');
+        const use=button(head,'적용',()=>{
+            guard();
+            if(!canLeave(item)||!canReplace())return;
+            if(dirty.has(item))commit();
+            releaseAlternates();
+            page.scrollTop=scroll;
+            apply(original?'':title.value.trim(),original?{}:{description:body.value},'이 방의 설명을 바꿨어.');
+        },'alt-use');
+        if(remote){
+            action(head,'trash','대체 설명 삭제',()=>{
+                guard();
+                if(!confirm(savedKey?'이 Remote 공용 버전을 삭제할까? 이미 적용한 방의 설명은 유지돼.':'새 버전을 버릴까?'))return;
+                if(savedKey){delete versions[savedKey];save();refresh();}
+                observer?.unobserve(item);dirty.delete(item);item.remove();
+            },'warn');
+        }else action(head,'copy','Remote에 복사해서 편집',()=>create(body.value,version.name));
+        const body=input(item,null,version.description,true);
+        body.rows=4;body.readOnly=!remote;
+        body.setAttribute('aria-label','대체 설명 본문');
+        const meta=row(item);
+        node('small',meta,version.source,'grow');
+        const tokens=node('small',meta,'','alt-tokens');
+        const saveButton=remote&&button(meta,'저장',commit,'alt-save');
+        function commit(){
+            guard();
+            const label=title.value.trim(),k=JSON.stringify(label);
+            if(!label)throw Error('버전 이름을 입력해 줘.');
+            if(k!==savedKey&&Object.hasOwn(versions,k))throw Error('같은 이름의 버전이 있어. 다른 이름을 입력해 줘.');
+            const data={...(savedKey?versions[savedKey]:{}),description:body.value};
+            if(savedKey&&savedKey!==k)delete versions[savedKey];
+            versions[k]=data;savedKey=k;
+            settings().versions[id]=versions;
+            save();refresh();
+            title.value=label;
+            dirty.delete(item);
+            saveButton.hidden=true;
+            use.textContent='적용';
+            if(selected&&body.value!==current){
+                item.classList.remove('active');
+                item.querySelector?.('.alt-active')?.remove();
+            }
+            status('Remote 공용 버전에 저장했어. 적용하면 이 방에도 반영돼.');
+        }
+        let timer,sequence=0;
+        async function count(){
+            if(!body.isConnected)return;
+            const ticket=++sequence,value=body.value;
+            if(!ctx().getTokenCountAsync){tokens.textContent=value.length+'자';return;}
+            try{
+                const n=await ctx().getTokenCountAsync(value);
+                if(ticket===sequence&&body.isConnected)tokens.textContent=n+' 토큰';
+            }catch{if(ticket===sequence)tokens.textContent=value.length+'자';}
+        }
+        function changed(){
+            dirty.add(item);saveButton.hidden=false;use.textContent='저장 후 적용';
+        }
+        if(remote){
+            saveButton.hidden=!fresh;
+            if(fresh)changed();
+            title.oninput=changed;
+            body.oninput=()=>{
+                changed();clearTimeout(timer);sequence++;
+                tokens.textContent='…';timer=setTimeout(count,350);
+            };
+        }
+        if(observer){
+            counters.set(item,count);
+            observer.observe(item);
+        }else void count();
+        return item;
+    }
+    if(active)add(active);
+    else if(current!==base)add({name:edit.name||'이 방의 설명',description:current,source:'이 방'});
+    add({name:'원본 설명',description:base,source:'원본'});
+    for(const version of choices)if(version!==active)add(version);
+    page.scrollTop=0;
+    status('적용은 이 방에만 · 저장은 Remote 공용 버전에');
+}
 function profilesPage(person){
     if(person){
         personaPicker();
@@ -654,13 +808,8 @@ function profilesPage(person){
     const base=original(person).description,edit=draft(person),id=subject(person),chat=key();
     const versions=settings().versions[id]||{};
     const choices=[];
-    for(const [k,values] of Object.entries(versions)){
-        const title=readUI('버전 이름',()=>JSON.parse(k));
-        if(typeof title==='string'&&title)choices.push({name:title,source:'Remote',description:values?.description??base});
-    }
-    choices.push(...externalVersions(person));
     const line=row(p);
-    const picker=select(line,null,[['','버전 불러오기'],...choices.map((v,i)=>[String(i),v.source+' · '+v.name])],'',k=>{
+    const picker=select(line,null,[],'',k=>{
         if(!k)return;
         const version=choices[Number(k)];
         if(!version)return;
@@ -668,7 +817,19 @@ function profilesPage(person){
         apply(version.name,{description:version.description},version.source+'에서 이 방으로 불러왔어.');
     });
     picker.setAttribute('aria-label','버전 불러오기');
-    picker.disabled=!choices.length;
+    function refresh(){
+        choices.length=0;
+        for(const [k,values] of Object.entries(versions)){
+            const title=readUI('버전 이름',()=>JSON.parse(k));
+            if(typeof title==='string'&&title)choices.push({name:title,source:'Remote',description:values?.description??base});
+        }
+        choices.push(...externalVersions(person));
+        picker.replaceChildren();
+        picker.add(new Option('버전 불러오기','',false,true));
+        choices.forEach((v,i)=>picker.add(new Option(v.source+' · '+v.name,String(i))));
+        picker.disabled=!choices.length;
+        name.oninput();
+    }
     action(line,'undo','원본 설명 복원',()=>{
         if(canReplace())apply('',{},'원본 설명으로 복원했어.');
     });
@@ -681,19 +842,19 @@ function profilesPage(person){
         if(!Object.hasOwn(versions,k))throw Error('Remote에 저장한 공용 버전만 삭제할 수 있어.');
         if(confirm('Remote의 공용 버전만 삭제할까? 이 방의 설명과 다른 확장의 원본은 유지돼.')){
             delete versions[k];save();
-            const current=choices.findIndex(v=>v.source==='Remote'&&v.name===name.value.trim());
-            if(current!==-1){
-                const option=Array.from(picker.children).find(o=>o.value===String(current));
-                option?.remove();
-            }
-            picker.disabled=picker.children.length===1;
-            remove.disabled=true;
+            refresh();
             status('Remote 공용 버전을 삭제했어.');
         }
     },'warn');
     name.oninput=()=>{remove.disabled=!Object.hasOwn(versions,JSON.stringify(name.value.trim()));};
-    name.oninput();
-    const text=input(p,person?'페르소나 설명':'설명',edit.values?.description??base,true);
+    refresh();
+    const heading=node('div',p,'','row alt-heading');
+    node('label',heading,person?'페르소나 설명':'설명','grow');
+    const trigger=button(heading,'',()=>showAlternates({person,base,edit,versions,id,choices,refresh,guard,canReplace,apply,text,name,note,trigger}),'alt-trigger');
+    icon(trigger,'stagger');node('span',trigger,'Alt. Description');
+    trigger.setAttribute('aria-label','Alt. Description');
+    const text=input(p,null,edit.values?.description??base,true);
+    text.setAttribute('aria-label',person?'페르소나 설명':'설명');
     text.rows=5;
     const originalView=node('details',p,'','original');
     node('summary',originalView,'원본 보기');node('pre',originalView,base);
@@ -1146,7 +1307,60 @@ function editLore(e,fresh=false){
     },'warn');
 }
 let qrState={set:'',query:''};
-function qrList(p,onlyStars=false){
+// The composer and the chat bar have different hosts. Keep the drawer independent
+// of the main panel, but use the same QR renderer, editor and filters.
+let qrLauncher,qrButton,qrDrawer,qrBody;
+function setQrOpen(open){
+    if(!qrDrawer)return;
+    if(open&&!panel.hidden&&close()===false)return;
+    qrDrawer.hidden=!open;
+    qrButton.setAttribute('aria-expanded',String(open));
+    qrButton.title=open?'QR 접기':'QR 펼치기';
+    qrButton.setAttribute('aria-label',qrButton.title);
+    if(!open){
+        qrBody.replaceChildren();
+        return;
+    }
+    hideQuick();
+    qrBody.replaceChildren();
+    qrBody.scrollTop=0;
+    if(!key())return hint(qrBody,'먼저 채팅방을 열어 줘.');
+    try{qrList(box('Quick Reply',qrBody),false,true);}
+    catch(e){setQrOpen(false);throw e;}
+}
+function mountQr(){
+    const form=document.getElementById('send_form');
+    if(!form||settings().qrPlacement==='bar'){
+        unmountQr();
+        return;
+    }
+    const left=document.getElementById('leftSendForm')||form;
+    if(!qrLauncher){
+        qrLauncher=node('div');
+        qrLauncher.id='remote-qr-launch';
+        const launch=qrLauncher.attachShadow({mode:'open'});
+        addStyles(launch);
+        qrButton=button(launch,'QR',()=>setQrOpen(qrDrawer.hidden),'qr-trigger');
+        qrDrawer=node('div');
+        qrDrawer.id='remote-qr-drawer';
+        const scope=qrDrawer.attachShadow({mode:'open'});
+        addStyles(scope);
+        qrBody=node('main',scope);
+        qrBody.setAttribute('aria-label','Quick Reply');
+        qrBody.onkeydown=e=>{if(e.key!=='Escape')e.stopPropagation();};
+        setQrOpen(false);
+    }
+    if(qrLauncher.parentElement!==left)left.append(qrLauncher);
+    if(qrDrawer.parentElement!==form)form.insertBefore(qrDrawer,form.firstChild||null);
+}
+function unmountQr(){
+    qrLauncher?.remove();
+    qrDrawer?.remove();
+    qrLauncher=qrButton=qrDrawer=qrBody=null;
+}
+function qrList(p,onlyStars=false,drawer=false){
+    const body=drawer?qrBody:main;
+    const reload=()=>drawer?setQrOpen(true):open(6);
     const api=globalThis.quickReplyApi;
     if(!api)return hint(p,'실리태번 Quick Reply를 켜 줘.');
     const s=settings(),stars=new Set(s.stars);
@@ -1158,13 +1372,14 @@ function qrList(p,onlyStars=false){
         p.classList.add('qr');
         const tools=node('div',p,'','qr-tools');
         const picker=select(tools,null,[['','모든 세트'],...sets],ui.set,v=>{
-            ui.set=v;render();main.scrollTop=0;
+            ui.set=v;render();body.scrollTop=0;
         });
         picker.setAttribute('aria-label','QR 세트 선택');
         const search=input(tools,null,ui.query);
         search.type='search';search.placeholder='QR 이름 검색';
         search.setAttribute('aria-label','세트 · QR 이름 검색');
-        search.oninput=()=>{ui.query=search.value;filter();main.scrollTop=0;};
+        search.oninput=()=>{ui.query=search.value;filter();body.scrollTop=0;};
+        if(drawer)p.classList.add('drawer-content');
         action(tools,'folderPlus','새 QR 세트 만들기',async b=>{
             const n=prompt('새 QR 세트 이름')?.trim();
             if(!n)return;
@@ -1173,9 +1388,10 @@ function qrList(p,onlyStars=false){
             try{
                 await api.createSet(n,{});
                 if(!b.isConnected)return;
-                ui.set=n;ui.query='';open(6);
+                ui.set=n;ui.query='';reload();
             }finally{b.disabled=false;}
         });
+        if(drawer)action(tools,'close','QR 닫기',()=>setQrOpen(false));
     }
     const list=node('div',p,'','qr-list');
     const groups=[];
@@ -1216,7 +1432,7 @@ function qrList(p,onlyStars=false){
                 };
                 if(api.toggleGlobalSet)mode('공용',globals.has(set),()=>api.toggleGlobalSet(set));
                 mode('이 방',chats.has(set),()=>api.toggleChatSet(set));
-                action(group,'plus',set+'에 QR 추가',()=>editQr(api,set));
+                action(group,'plus',set+'에 QR 추가',()=>editQr(api,set,null,drawer));
             }
             for(const qr of replies){
                 if(!qr)continue;
@@ -1236,21 +1452,28 @@ function qrList(p,onlyStars=false){
                 const run=button(line,'',async b=>{
                     if(busy||isGenerating())throw Error('설정 적용이나 생성이 끝난 뒤 실행해 줘.');
                     b.disabled=true;
-                    try{await api.executeQuickReply(set,qr.id??qr.label);}finally{b.disabled=false;}
+                    try{
+                        const run=api.executeQuickReply(set,qr.id??qr.label);
+                        if(drawer&&b.isConnected)setQrOpen(false);
+                        await run;
+                    }finally{b.disabled=false;}
                 },'qr-run grow');
                 icon(run,'play');node('span',run,label);
                 run.setAttribute('aria-label',label+' 실행');
-                action(line,'edit',label+' 편집',()=>editQr(api,set,qr));
+                action(line,'edit',label+' 편집',()=>editQr(api,set,qr,drawer));
             }
         }
         filter();
     }
     render();
 }
-function editQr(api,set,qr){
-    main.replaceChildren();
-    main.scrollTop=0;
-    const p=box(set);
+function editQr(api,set,qr,drawer=false){
+    const body=drawer?qrBody:main;
+    const back=()=>drawer?setQrOpen(true):open(tab);
+    const done=()=>drawer?setQrOpen(true):open(6);
+    body.replaceChildren();
+    body.scrollTop=0;
+    const p=box(set,body);
     hint(p,'QR 내용은 세트를 사용하는 모든 방에 반영돼요.');
     const label=input(p,'버튼 이름',qr?.label||'');
     const msg=input(p,'메시지 또는 명령어',qr?.message||'',true);
@@ -1263,14 +1486,14 @@ function editQr(api,set,qr){
         try{
             if(qr)await api.updateQuickReply(set,qr.id??qr.label,{newLabel:name,message:msg.value});
             else await api.createQuickReply(set,name,{message:msg.value});
-            if(b.isConnected)open(6);
+            if(b.isConnected)done();
         }finally{b.disabled=false;}
     },'primary');
-    action(ops,'close','취소',()=>open(tab));
+    action(ops,'close','취소',back);
     if(qr)action(ops,'trash','공용 QR 삭제',async b=>{
         if(confirm('모든 방에서 쓰는 공용 QR을 삭제할까?')){
             await api.deleteQuickReply(set,qr.id??qr.label);
-            if(b.isConnected)open(6);
+            if(b.isConnected)done();
         }
     },'warn');
 }
@@ -1342,10 +1565,15 @@ function optionsPage(){
         slider.type='range';slider.min=min;slider.max=max;
         slider.oninput=()=>{s[k]=Number(slider.value);save();position();refreshBar();};
     }
+    select(node('div',p,'','inline-field'),'QR 버튼 위치',[['input','입력창 왼쪽'],['bar','탑바']],s.qrPlacement||'input',v=>{
+        s.qrPlacement=v;
+        if(v==='bar')s.hide=s.hide?.filter(i=>i!==6);
+        mountQr();save();rerender();
+    });
     node('label',p,'탑바에 표시할 항목');
     const row=node('div',p,'','wrap');
     tabs.forEach((name,i)=>{
-        if(!i)return;
+        if(!i||(i===6&&qrLauncher?.isConnected))return;
         const visible=!s.hide?.includes(i);
         button(row,name,()=>{s.hide=visible?[...(s.hide||[]),i]:s.hide.filter(x=>x!==i);save();rerender();},visible?'on':'');
     });
@@ -1384,6 +1612,7 @@ function optionsPage(){
     },'warn');
 }
 function draw(){
+    releaseAlternates();
     refreshPersons=null;
     const rev=++revision;
     panel.replaceChildren();
@@ -1467,12 +1696,14 @@ function listen(name,fn){
 }
 function escape(e){
     if(e.key!=='Escape')return;
-    if(!quick.hidden){e.stopPropagation();hideQuick();profileBtn.focus();}
+    if(altView){e.stopPropagation();altView.dismiss();return;}
+    if(qrDrawer&&!qrDrawer.hidden){e.stopPropagation();setQrOpen(false);qrButton.focus();}
+    else if(!quick.hidden){e.stopPropagation();hideQuick();profileBtn.focus();}
     else if(!panel.hidden){e.stopPropagation();close();}
 }
 function addStyles(scope){
     const css=node('link',scope);
-    css.rel='stylesheet';css.href=new URL('./style.css?v=0.5.0',import.meta.url).href;
+    css.rel='stylesheet';css.href=new URL('./style.css?v=0.6.0',import.meta.url).href;
     css.onerror=()=>{if(css.isConnected)fail(Error('리모컨 스타일을 불러오지 못했어. 새로고침해 줘.'));};
 }
 export function onEnable(){
@@ -1528,6 +1759,7 @@ export function onDisable(){
     document.removeEventListener('keydown',escape,true);
     delete globalThis.remoteReleaseCard;
     refreshPersons=null;invalidateAvatars();revision++;barButtons=[];barLabels=[];loreViews.clear();
+    releaseAlternates();unmountQr();
     dock.remove();dock=strip=quick=profileBtn=profileText=portrait=lastPortrait=null;
     host.remove();host=root=bar=fab=fold=panel=main=foot=null;
 }

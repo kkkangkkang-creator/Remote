@@ -246,3 +246,32 @@ details[open]>summary:before{transform:rotate(90deg)}
 .cleanup{margin-top:6px;border-top:1px solid var(--line);padding-top:4px}
 .cleanup summary{padding:4px 0;font-weight:650}
 .cleanup .row{padding:4px 0}
+
+/* Input row shortcut and chat-width Quick Reply drawer. */
+:host(#remote-qr-launch){display:inline-flex;flex:none;order:4;align-self:center}
+.qr-trigger{display:inline-grid;place-items:center;min-width:34px;height:34px;padding:0 7px;border:0;border-radius:10px;font-size:10px;font-weight:800;letter-spacing:.02em;opacity:.72;color:var(--SmartThemeBodyColor,var(--ink));background:transparent;transition:opacity .16s,color .16s,background .16s}
+.qr-trigger:is(:hover,:focus-visible,[aria-expanded=true]){color:var(--SmartThemeQuoteColor,var(--accent));background:color-mix(in srgb,currentColor 10%,transparent);opacity:1}
+:host(#remote-qr-drawer){position:absolute;inset:auto 0 calc(100% + 6px);z-index:40;box-sizing:border-box;min-width:0;background:var(--paper);border:1px solid var(--line);border-radius:13px;box-shadow:0 8px 26px #50300630;overflow:hidden}
+:host(#remote-qr-drawer) main{max-height:min(64dvh,520px);padding:6px}
+:host(#remote-qr-drawer) section{margin:0}
+.drawer-content .qr-tools{grid-template-columns:minmax(0,1fr) minmax(0,1.1fr) 32px 32px;top:-6px;padding:5px;gap:4px}
+.drawer-content .qr-tools button:last-child{background:transparent;color:var(--soft)}
+@media(max-width:600px){.qr-trigger{height:32px;min-width:30px;padding:0 4px}}
+
+.alt-heading{margin:4px 0}
+.alt-trigger{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;background:var(--band);color:var(--accent)}
+.alt-trigger .icon{width:15px}
+.alt-header{position:sticky;top:-8px;z-index:2;display:flex;align-items:center;gap:4px;padding:6px 0;background:var(--paper)}
+.alt-header .action.primary{background:var(--accent);color:var(--field)}
+.alt-header button.plain{font-size:11px;color:var(--accent);padding:3px}
+.alt-card{padding:7px}
+.alt-card.active{border-color:#42826a;box-shadow:inset 3px 0 #42826a}
+.alt-card.active textarea{border-color:#42826a}
+.alt-active{font-size:11px;color:#086147;white-space:nowrap;font-weight:750}
+.alt-card input{flex:1;font-weight:650}
+.alt-card input:read-only{background:none;border:0;padding:0 3px;text-overflow:ellipsis}
+.alt-card textarea{margin:5px 0;min-height:80px;font-size:13px}
+.alt-card textarea:read-only{background:var(--paper)}
+.alt-use,.alt-save{font-size:12px;min-height:29px;padding:3px 7px;color:var(--accent)}
+.alt-tokens{font-variant-numeric:tabular-nums}
+@media(max-width:600px),(max-height:520px){.alt-header{top:-6px}}
