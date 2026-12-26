@@ -57,7 +57,7 @@ function diagnostics(parent){
         const available=fn=>typeof fn==='function'?'있음':'없음';
         const rect=panel.getBoundingClientRect();
         report.textContent=[
-            'Remote 0.7.2', '최근 입력 · '+lastInput,
+            'Remote 0.7.3', '최근 입력 · '+lastInput,
             '패널 · '+tabs[tab]+' '+Math.round(rect.width)+'×'+Math.round(rect.height),
             '플로팅 · '+(fab.hidden?'숨김':'표시'),
             '채팅 조회 · '+available(c.getCurrentChatId),
@@ -2021,7 +2021,7 @@ function escape(e){
 }
 function addStyles(scope){
     const css=node('link',scope);
-    css.rel='stylesheet';css.href=new URL('./style.css?v=0.7.2',import.meta.url).href;
+    css.rel='stylesheet';css.href=new URL('./style.css?v=0.7.3',import.meta.url).href;
     css.onerror=()=>{if(css.isConnected)fail(Error('리모컨 스타일을 불러오지 못했어. 새로고침해 줘.'));};
 }
 export function onEnable(){
@@ -2068,7 +2068,7 @@ export function onEnable(){
     });
     listen('WORLDINFO_ENTRIES_LOADED',gen.applyLore);
     const updateTracker=()=>{
-        refreshBar();
+        refreshIndicators();
         if(!panel.hidden&&tab===5&&view==='이번 응답'&&main?.classList.contains('lore'))open(5);
     };
     listen('WORLDINFO_FORCE_ACTIVATE',gen.forceEntries);

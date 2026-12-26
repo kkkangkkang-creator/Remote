@@ -23,12 +23,12 @@ function rawFields(c){
         ch?.personality??data?.personality,data?.extensions?.depth_prompt?.prompt,
         c.chatMetadata?.scenario||ch?.scenario||data?.scenario,data?.creator_notes];
 }
-function chatSources(c,core,type){
-    const chat=c.chat,rows=[];
+function* chatSources(c,core,type){
+    const chat=c.chat;
     let i=chat.length-1-(type==='swipe'?1:0);
     // The interceptor array excludes hidden messages and may contain tool calls
     // or text transformed by other extensions. Never assign their array index as a chat ID.
-    for(let j=core?core.length-1:i;j>=0&&rows.length<maxDepth;j--){
+    for(let j=core?core.length-1:i;j>=0;j--){
         const m=core?core[j]:chat[j];
         if(!m||(!core&&m.is_system))continue;
         while(i>=0&&chat[i]?.is_system&&!chat[i]?.extra?.tool_invocations)i--;
@@ -40,10 +40,9 @@ function chatSources(c,core,type){
         for(let k=i;k>=0&&k>i-16;k--)if(matches(chat[k])){index=k;i=k-1;break;}
         const prefix=(wi.world_info_include_names??true)&&m.name?m.name+': ':'';
         const raw=prefix+(m.mes??'');
-        rows.push({text:raw.trim(),prefix:prefix.length-(raw.length-raw.trimStart().length),
-            index,kind:m.is_system?'도구':m.is_user?'내 메시지':'캐릭터 메시지'});
+        yield {text:raw.trim(),prefix:prefix.length-(raw.length-raw.trimStart().length),
+            index,kind:m.is_system?'도구':m.is_user?'내 메시지':'캐릭터 메시지'};
     }
-    return rows;
 }
 
 // SillyTavern scans newest first, separates sources with a control character,
@@ -108,6 +107,7 @@ export class TriggerTrace{
         this.type=type;
         this.found=new Map();
         this.prior=[];
+        this.chat=[];
         this.skew=0;
     }
     capture(core,c){
@@ -132,7 +132,14 @@ export class TriggerTrace{
             }
             const depth=Math.min(maxDepth,e.scanDepth??((wi.world_info_depth??2)+this.skew));
             if(!(depth>0)||!e.key?.length)continue;
-            this.chat??=chatSources(c,this.core,this.type);
+            // Subsequent passes may request a deeper scan. Reuse the prefix and
+            // only format additional messages when a key actually needs them.
+            this.sources??=chatSources(c,this.core,this.type);
+            while(this.chat.length<Math.floor(depth)){
+                const item=this.sources.next();
+                if(item.done)break;
+                this.chat.push(item.value);
+            }
             const parts=this.chat.slice(0,depth);
             const values=this.fields??=rawFields(c);
             fields.forEach(([flag,kind],i)=>{

@@ -26,11 +26,17 @@ export async function applyLore(groups) {
         const id=key(), names=new Set(bookNames());
         const linked=new Set();
         for(const list of Object.values(groups)) for(const e of list) linked.add(e.world);
-        for(const name of books) {
-            if(!names.has(name)||linked.has(name)||excluded.includes(name)) continue;
-            const rows=await readBook(name);
+        const extra=books.filter(name=>names.has(name)&&!linked.has(name)&&!excluded.includes(name));
+        // Limit simultaneous loads and preserve configured lore order even if
+        // the last request finishes first. Never reuse books across sends.
+        const limit=3;
+        for(let i=0;i<extra.length;i+=limit) {
+            const loaded=await Promise.allSettled(extra.slice(i,i+limit).map(readBook));
             if(key()!==id) return;
-            for(const entry of rows)groups.chatLore.push(entry);
+            for(const result of loaded){
+                if(result.status==='rejected')throw result.reason;
+                for(const entry of result.value)groups.chatLore.push(entry);
+            }
         }
     }
     if(added.length)for(const entry of structuredClone(added)){
