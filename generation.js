@@ -1,3 +1,4 @@
+import {TriggerTrace} from './triggers.js';
 import {promptManager} from '../../../openai.js';
 import * as worldInfo from '../../../world-info.js';
 import {ctx, key, draft, effective, switches, stamp, current, settings, card} from './state.js';
@@ -60,7 +61,17 @@ export function finish() {
     unhook=()=>{};
     if(injected){ctx().setExtensionPrompt('stRemotePersona','',0,0); injected=false;}
 }
-export function reset() { finish(); pending=null; scanning=false; }
+const forced=new Set();
+export function forceEntries(rows){
+    if(!rows?.[Symbol.iterator])return;
+    for(const e of rows)if(e?.world!=null&&e.uid!=null)forced.add(loreId(e));
+}
+export function capturePrompt(chat){
+    try{
+        if(tracking()&&Array.isArray(chat))pending.trace?.capture(chat,ctx());
+    }finally{releaseCard();}
+}
+export function reset() { finish(); pending=null; scanning=false; forced.clear(); }
 function substituteCard() {
     const c=ctx(), base=card(), edit=draft(false);
     if(!base || c.groupId!=null || (!edit.note && !Object.hasOwn(edit.values||{},'description'))) return;
@@ -98,6 +109,7 @@ export function start(type,options,dry) {
         scanning=!['quiet','impersonate'].includes(type);
         if(scanning){
             pending=s.history===false&&s.tracker===false?null:{id,config:null,track:s.tracker!==false,active:null};
+            if(pending?.track)pending.trace=new TriggerTrace(type);
             // An unavailable preset/model must not prevent tracking World Info.
             if(s.history!==false){
                 try{pending.config=stamp();}
@@ -122,30 +134,45 @@ export function start(type,options,dry) {
 // Publish on activation, before streaming finishes. SillyTavern emits no
 // WORLD_INFO_ACTIVATED for zero hits, so finalize that case at prompt delivery.
 function publish(rows){
-    const ids=new Set();
-    for(const e of rows)if(e?.world!=null&&e.uid!=null)ids.add(loreId(e));
-    pending.active=[...ids];
+    const c=ctx(),entries=new Map();
+    for(const e of rows)if(e?.world!=null&&e.uid!=null)entries.set(loreId(e),e);
+    // Some hosts only emit the final activation event.
+    if(!pending.scanned&&scanning)tracePass({activated:{entries}});
+    pending.active=[...entries.keys()];
+    const meta=c.chatMetadata?(c.chatMetadata.stRemote??={}):current(c);
+    if(meta){
+        meta.last=pending.active;
+        const hits=pending.active.map(k=>pending.trace?.found.get(k)??null);
+        if(hits.some(Boolean))meta.triggers=hits;
+        else delete meta.triggers;
+    }
+    delete pending.trace;
     delete pending.scanned;
-    const c=ctx();
-    if(c.chatMetadata)(c.chatMetadata.stRemote??={}).last=pending.active;
-    else if(current(c))current(c).last=pending.active;
+    forced.clear();
     return true;
 }
 function tracking(){
     return scanning&&pending?.track&&pending.id===key();
 }
+function tracePass(payload){
+    // A malformed entry must not interrupt generation or the activation counter.
+    try{pending.trace?.scan(payload,ctx(),forced);}
+    catch{delete pending.trace;}
+}
 export function scanned(payload){
-    // Retain only a reference to the cumulative map until the final activation.
-    if(tracking()&&!pending.active)pending.scanned=payload?.activated?.entries;
+    if(!tracking()||pending.active)return;
+    pending.scanned=payload?.activated?.entries;
+    tracePass(payload);
 }
 export function activated(rows){
     const values=rows?.values?.();
     if(tracking()&&values)return publish(values);
 }
 export function promptReady(data,dry){
-    if(dry||!scanning)return;
+    if(dry)return;
+    if(!scanning){forced.clear();return;}
     const changed=tracking()&&!pending.active&&publish(pending.scanned?.values?.()||[]);
-    scanning=false;
+    forced.clear();scanning=false;
     return changed;
 }
 // Store each distinct preset combination once per chat, even across swipes.
@@ -171,6 +198,16 @@ function intern(pool,config){
 }
 export function lastActive(){
     return ctx().chatMetadata?.stRemote?.last ?? current()?.last ?? [];
+}
+export function lastTriggers(){
+    const meta=ctx().chatMetadata?.stRemote??current();
+    const refs=new Map();
+    if(!Array.isArray(meta?.triggers)||!Array.isArray(meta.last)||meta.triggers.length!==meta.last.length)return refs;
+    meta.last.forEach((id,i)=>{
+        const group=meta.triggers[i];
+        if(Array.isArray(group)&&group.length&&group.every(ref=>typeof ref?.kind==='string'))refs.set(id,group);
+    });
+    return refs;
 }
 export function recordOf(msg,n){
     const data=(n===(msg.swipe_id??0)?msg.extra?.stRemote:null) || msg.swipe_info?.[n]?.extra?.stRemote;

@@ -179,6 +179,10 @@ button.fold-books{width:27px;vertical-align:middle;height:28px;min-height:28px}
 .entry-copy{display:flex;min-width:0;flex:1;flex-direction:column;gap:2px}
 .entry-copy strong{font-weight:650;font-size:14px;overflow-wrap:anywhere;line-height:1.4}
 .entry-copy small{font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.entry-copy .trigger-source{display:flex;flex-wrap:wrap;gap:1px 7px;white-space:normal;overflow-wrap:anywhere}
+.trigger-label{font-weight:600;color:var(--on)}
+.trigger-excerpt{min-width:0;max-width:100%;line-height:1.6}
+.trigger-excerpt mark{color:var(--accent);background:var(--tint);border-radius:3px;font-weight:700;padding:0 2px}
 .off .entry-copy strong{color:var(--soft)}
 .undo .icon{width:16px}
 .power{width:50px;flex:none;position:relative;min-height:25px;height:25px;padding:0 6px;font-size:10px;font-weight:750;border:0;border-radius:20px;line-height:25px}

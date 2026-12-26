@@ -1,3 +1,4 @@
+import {describeTrigger} from './triggers.js';
 import {isGenerating} from '../../../../script.js';
 import {promptManager} from '../../../openai.js';
 import * as worldInfo from '../../../world-info.js';
@@ -55,7 +56,7 @@ function diagnostics(parent){
         const available=fn=>typeof fn==='function'?'있음':'없음';
         const rect=panel.getBoundingClientRect();
         report.textContent=[
-            'Remote 0.7.0', '최근 입력 · '+lastInput,
+            'Remote 0.7.1', '최근 입력 · '+lastInput,
             '패널 · '+tabs[tab]+' '+Math.round(rect.width)+'×'+Math.round(rect.height),
             '플로팅 · '+(fab.hidden?'숨김':'표시'),
             '채팅 조회 · '+available(c.getCurrentChatId),
@@ -1217,11 +1218,17 @@ async function lore(rev){
         }
     }
     const seen=new Set(),books=new Map();
+    const triggers=scope==='이번 응답'?gen.lastTriggers():null;
+    const byId=new Map();
+    for(const group of triggers?.values()||[]){
+        for(const ref of group)if(ref.book)byId.set(ref.book,null);
+    }
     const legacy=scope==='이번 응답'&&r.added?.length&&!all.some(e=>e.world==='Remote · 이 채팅');
     for(const e of all){
         const k=gen.loreId(e);
         if(seen.has(k))continue;
         seen.add(k);
+        if(byId.has(k))byId.set(k,e);
         if(scope==='이번 응답'&&!active.has(k)){
             if(!legacy||e.world!==gen.localBook)continue;
             const oldId=JSON.stringify(['Remote · 이 채팅',e.uid]);
@@ -1256,7 +1263,7 @@ async function lore(rev){
     const list=node('div',main,'','book-list');
     if(scope==='이번 응답'&&settings().tracker===false)hint(main,'추적이 꺼져 있어 마지막 기록을 표시해.');
     if(scope==='이번 응답'&&[...active].some(k=>!seen.has(k)))hint(main,'연결이 해제된 엔트리는 목록에서 빠져.');
-    status('이 채팅에만 적용 · 다음 응답부터 반영');
+    status(triggers?.size?'표시된 위치는 생성 시 검사한 내용에서 추정했어.':'이 채팅에만 적용 · 다음 응답부터 반영');
     let timer;
     q.oninput=()=>{
         ui.query=q.value;clearTimeout(timer);
@@ -1359,9 +1366,31 @@ async function lore(rev){
                 edit.setAttribute('aria-label',label+' · '+mode+' · 수정');
                 modeLight(edit,mode);
                 const copy=node('span',edit,'','entry-copy');
-                node('strong',copy,label);
-                const keys=[...(e.key||[]),...(e.keysecondary||[])].join(' · ');
-                node('small',copy,mode+(mode!=='상시'&&keys?' · '+keys:''));
+                if(triggers&&mode==='키워드'){
+                    const title=e.comment?.trim()||'엔트리 #'+e.uid;
+                    node('strong',copy,title);
+                    const refs=triggers.get(k);
+                    const descriptions=[];
+                    if(!refs?.length)node('small',copy,'활성 위치 확인 불가');
+                    for(const [i,ref] of (refs||[]).entries()){
+                        const info=describeTrigger(ref,i?e.keysecondary:e.key,ctx(),byId);
+                        const detail=node('small',copy,'','trigger-source');
+                        const origin=(i?'보조 · ':'')+info.label;
+                        node('span',detail,origin,'trigger-label');
+                        if(info.hit){
+                            const excerpt=node('span',detail,'','trigger-excerpt');
+                            node('span',excerpt,info.before||'');
+                            node('mark',excerpt,info.hit);
+                            node('span',excerpt,info.after||'');
+                        }
+                        descriptions.push([origin,info.hit].filter(Boolean).join(' '));
+                    }
+                    edit.setAttribute('aria-label',[title,...descriptions,'수정'].join(' · '));
+                }else{
+                    node('strong',copy,label);
+                    const keys=[...(e.key||[]),...(e.keysecondary||[])].join(' · ');
+                    node('small',copy,mode+(mode!=='상시'&&keys?' · '+keys:''));
+                }
                 const undo=button(line,'',()=>{
                     const patch=r.entries?.[k];
                     if(!patch)return;
@@ -1916,7 +1945,7 @@ function escape(e){
 }
 function addStyles(scope){
     const css=node('link',scope);
-    css.rel='stylesheet';css.href=new URL('./style.css?v=0.7.0',import.meta.url).href;
+    css.rel='stylesheet';css.href=new URL('./style.css?v=0.7.1',import.meta.url).href;
     css.onerror=()=>{if(css.isConnected)fail(Error('리모컨 스타일을 불러오지 못했어. 새로고침해 줘.'));};
 }
 export function onEnable(){
@@ -1945,7 +1974,7 @@ export function onEnable(){
         observer.observe(dock);
         listeners.push(()=>observer.disconnect());
     }
-    globalThis.remoteReleaseCard=gen.releaseCard;
+    globalThis.remoteReleaseCard=gen.capturePrompt;
     listen('CHAT_CHANGED',switchRoom);
     mountEditorButtons();
     for(const event of ['CHARACTER_EDITOR_OPENED','CHARACTER_PAGE_LOADED','PERSONA_CHANGED','CHAT_CHANGED']){
@@ -1966,6 +1995,7 @@ export function onEnable(){
         refreshBar();
         if(!panel.hidden&&tab===5&&view==='이번 응답'&&main?.classList.contains('lore'))open(5);
     };
+    listen('WORLDINFO_FORCE_ACTIVATE',gen.forceEntries);
     listen('WORLDINFO_SCAN_DONE',gen.scanned);
     listen('WORLD_INFO_ACTIVATED',rows=>{if(gen.activated(rows))updateTracker();});
     listen('GENERATE_AFTER_DATA',(data,dry)=>{
