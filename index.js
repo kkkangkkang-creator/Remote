@@ -61,7 +61,7 @@ function diagnostics(parent){
         const available=fn=>typeof fn==='function'?'있음':'없음';
         const rect=panel.getBoundingClientRect();
         report.textContent=[
-            'Remote 0.9.0', '최근 입력 · '+lastInput,
+            'Remote 0.9.1', '최근 입력 · '+lastInput,
             '패널 · '+tabs[tab]+' '+Math.round(rect.width)+'×'+Math.round(rect.height),
             '플로팅 · '+(fab.hidden?'숨김':'표시'),
             '채팅 조회 · '+available(c.getCurrentChatId),
@@ -744,7 +744,6 @@ function personaPicker(){
     search.oninput=render;
     void update(true);
 }
-const editorButtons=new Map();
 function openEditorVersions(person){
     const c=ctx(),index=person?3:4;
     if(!person){
@@ -757,28 +756,6 @@ function openEditorVersions(person){
     if(!key(c))throw Error('대체 설명을 적용할 채팅을 먼저 열어 줘.');
     open(index,'기본 편집창');
     main?.querySelector('.rd-active .rd-toggle')?.focus({preventScroll:true});
-}
-function mountEditorButtons(){
-    if(!host)return;
-    const media=document.getElementById('character_open_media_overrides');
-    const expand=document.querySelector?.('.editor_maximize[data-for="persona_description"]');
-    for(const [person,anchor] of [[false,media],[true,expand]]){
-        let b=editorButtons.get(person);
-        if(!anchor?.parentElement){
-            b?.remove();
-            continue;
-        }
-        if(!b){
-            b=button(null,'대체 설명',()=>openEditorVersions(person),'menu_button');
-            b.id=person?'remote-persona-versions':'remote-character-versions';
-            b.title=person?'페르소나 대체 설명':'캐릭터 대체 설명';
-            b.setAttribute('aria-label',b.title);
-            b.style.cssText='flex:none;align-self:center;margin-inline-start:3px;width:auto;height:auto;min-height:30px;padding:3px 7px;white-space:nowrap;font:inherit;font-size:.85em;touch-action:manipulation';
-            if(window.matchMedia?.('(pointer:coarse), (max-width:600px)')?.matches)b.style.minHeight='36px';
-            editorButtons.set(person,b);
-        }
-        if(anchor.nextElementSibling!==b)anchor.parentElement.insertBefore(b,anchor.nextSibling);
-    }
 }
 let descriptionView;
 function releaseAlternates(){
@@ -1847,7 +1824,7 @@ function escape(e){
 }
 function addStyles(scope){
     const css=node('link',scope);
-    css.rel='stylesheet';css.href=new URL('./style.css?v=0.9.0',import.meta.url).href;
+    css.rel='stylesheet';css.href=new URL('./style.css?v=0.9.1',import.meta.url).href;
     css.onerror=()=>{if(css.isConnected)fail(Error('리모컨 스타일을 불러오지 못했어. 새로고침해 줘.'));};
 }
 export function onEnable(){
@@ -1878,7 +1855,9 @@ export function onEnable(){
     }
     globalThis.remoteReleaseCard=gen.capturePrompt;
     listen('CHAT_CHANGED',switchRoom);
-    enableRoomEditor();
+    enableRoomEditor(person=>{
+        try{openEditorVersions(person);}catch(e){fail(e);}
+    });
     listen('PERSONA_CHANGED',()=>{
         syncRoomEditor(true);
         if(!panel.hidden&&tab===3)open(3);
@@ -1887,10 +1866,6 @@ export function onEnable(){
     listen('CHARACTER_EDITOR_OPENED',()=>syncRoomEditor(true,true));
     listen('CHARACTER_EDITED',()=>syncRoomEditor());
     listen('CHARACTER_PAGE_LOADED',()=>syncRoomEditor());
-    mountEditorButtons();
-    for(const event of ['CHARACTER_EDITOR_OPENED','CHARACTER_PAGE_LOADED','PERSONA_CHANGED','CHAT_CHANGED']){
-        listen(event,mountEditorButtons);
-    }
     for(const event of ['PERSONA_DELETED','PERSONA_CREATED'])listen(event,()=>{
         invalidateAvatars();
         if(!panel.hidden&&tab===3)refreshPersons?.();
@@ -1954,8 +1929,6 @@ export function onDisable(){
     delete globalThis.remoteReleaseCard;
     refreshPersons=null;invalidateAvatars();revision++;barButtons=[];barLabels=[];loreViews.clear();
     releaseAlternates();unmountQr();
-    for(const b of editorButtons.values())b.remove();
-    editorButtons.clear();
     void flushVersions();
     disableRoomEditor();
     dock.remove();dock=strip=quick=profileBtn=profileText=portrait=lastPortrait=null;

@@ -4,6 +4,40 @@ import {fixture} from './description-fixture.mjs';
 
 for(const person of [false,true]){
     const type=person?'persona':'card';
+    test(type+' keeps the pencil and versions together when switching editing modes',()=>{
+        const {api,native,persona,opened,switchTo}=fixture();
+        const field=person?persona:native;
+        const row=field.tools;
+        const [scope,counter,edit,versions]=row.children;
+        assert.equal(row.children.length,4);
+        assert.equal(counter.hidden,person);
+        assert.equal(edit.type,'button');
+        assert.equal(versions.type,'button');
+        assert.equal(edit['aria-label'],'원본 편집');
+        assert.equal(edit.find('fa-pencil').length,1);
+        assert.equal(versions.find('fa-layer-group').length,1);
+        assert.equal(versions['aria-label'],person?'페르소나 대체 설명 설정':'캐릭터 대체 설명 설정');
+        edit.onclick();
+        assert.equal(scope.textContent,'원본 편집 중');
+        assert.equal(edit.find('fa-arrow-left').length,1);
+        assert.equal(edit['aria-label'],'이 방의 설명으로 돌아가기');
+        assert.equal(edit['aria-pressed'],'true');
+        edit.onclick();
+        api.syncRoomEditor();
+        assert.equal(field.tools,row);
+        assert.equal(edit['aria-pressed'],'false');
+        assert.equal(edit.find('fa-pencil').length,1);
+        versions.onclick();
+        assert.deepEqual(opened,[person]);
+        switchTo('two');
+        assert.ok(!row.isConnected);
+        versions.onclick();
+        assert.deepEqual(opened,[person]);
+        field.tools.children[3].onclick();
+        assert.deepEqual(opened,[person,person]);
+        api.disableRoomEditor();
+        assert.ok(!field.tools.isConnected);
+    });
     test(type+' native field follows the room and forks once across shared chats',async()=>{
         const {api,input,c,card,p,native,persona,switchTo,submitted}=fixture();
         const field=person?persona:native;

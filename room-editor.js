@@ -4,19 +4,37 @@ import {ctx,card,key,avatar,original as baseDescription} from './state.js';
 import {draft,writeBody,writeNote,watchVersions} from './version-store.js';
 
 const rules=`
-#descriptionWrapper[data-remote-description] #description_div{flex-wrap:wrap}
 #descriptionWrapper[data-remote-description="room"] > .extension_token_counter:has([data-token-counter="description_textarea"]){display:none!important}
-.remote-description-tools{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:.875em}
-.remote-description-tools strong{margin-inline-end:auto;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.remote-description-tools button{font:inherit;min-height:30px;width:auto;padding:3px 7px;margin:0}
-.remote-description-tools small{font:inherit;font-variant-numeric:tabular-nums}
+.remote-description-tools{display:flex;align-items:center;gap:4px;width:100%;min-width:0;font-size:.875em;white-space:nowrap}
+.remote-description-tools strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.remote-description-tools small{flex:none;margin-inline-end:4px;font:inherit;font-variant-numeric:tabular-nums}
+.remote-description-tools button.menu_button{display:grid;place-items:center;position:relative;box-sizing:border-box;flex:none;width:30px;height:30px;min-width:0;min-height:0;padding:0;margin:0;font-size:15px;line-height:1;touch-action:manipulation}
+.remote-description-tools button:focus-visible{outline:2px solid currentColor;outline-offset:1px}
+.remote-description-tools button[aria-pressed="true"]{border-color:currentColor}
 .remote-description-note{font:inherit;text-align:start}
 .remote-description-note[hidden],.remote-description-tools [hidden]{display:none!important}
 .remote-description-note textarea{display:block;width:100%;min-height:4em;resize:vertical;margin-top:4px}
-@media(pointer:coarse),(max-width:600px){.remote-description-tools button{min-height:36px}}
+@media(pointer:coarse),(max-width:600px){
+    .remote-description-tools{min-height:40px;gap:6px}
+    .remote-description-tools button.menu_button{width:32px;height:32px}
+    .remote-description-tools button::before{content:"";position:absolute;inset:-4px -3px}
+}
 `;
 const mounts=new Map();
-let observer,style,unwatch;
+let observer,style,unwatch,openVersions;
+function toolButton(){
+    const button=document.createElement('button');
+    button.className='menu_button';button.type='button';
+    const glyph=document.createElement('i');
+    glyph.setAttribute('aria-hidden','true');
+    button.append(glyph);
+    function set(name,label){
+        glyph.className='fa-solid fa-'+name;
+        button.title=label;
+        button.setAttribute('aria-label',label);
+    }
+    return {button,set};
+}
 function target(person){
     if(person){
         const field=document.getElementById('persona_description');
@@ -40,9 +58,10 @@ function mount(person,{chat,field,form,avatar}){
     const tools=document.createElement('div');
     tools.className='remote-description-tools';
     const scope=document.createElement('strong'),counter=document.createElement('small');
-    const toggle=document.createElement('button');
-    toggle.className='menu_button';toggle.type='button';
-    tools.append(scope,counter,toggle);
+    const toggle=toolButton(),versions=toolButton();
+    versions.button.id=person?'remote-persona-versions':'remote-character-versions';
+    versions.set('layer-group',person?'페르소나 대체 설명 설정':'캐릭터 대체 설명 설정');
+    tools.append(scope,counter,toggle.button,versions.button);
     const extra=document.createElement('label'),note=document.createElement('textarea');
     extra.className='remote-description-note';extra.textContent='이 방의 추가 설명';
     note.rows=2;note.className='text_pole';
@@ -78,7 +97,8 @@ function mount(person,{chat,field,form,avatar}){
         else if(original||(loaded&&field.value!==shown))base=field.value;
         original=cardMode;
         wrap.dataset.remoteDescription=original?'card':'room';
-        toggle.textContent=original?'이 방으로':'원본 편집';
+        toggle.set(original?'arrow-left':'pencil',original?'이 방의 설명으로 돌아가기':'원본 편집');
+        toggle.button.setAttribute('aria-pressed',String(original));
         const edit=draft(person);
         scope.textContent=original?'원본 편집 중':edit.versionId?'적용 중 · '+edit.name:'수정 시 새 버전';
         scope.title=scope.textContent;
@@ -89,7 +109,11 @@ function mount(person,{chat,field,form,avatar}){
         extra.hidden=original||(!note.value&&document.activeElement!==note);
         if(!original)count();
     }
-    toggle.onclick=()=>{
+    versions.button.onclick=()=>{
+        if(!valid())return syncRoomEditor();
+        openVersions(person);
+    };
+    toggle.button.onclick=()=>{
         if(!valid())return syncRoomEditor();
         show(!original);
         field.focus();
@@ -165,8 +189,9 @@ export function syncRoomEditor(reset=false,loaded=false){
     syncOne(false,reset,loaded);
     syncOne(true,reset&&!loaded);
 }
-export function enableRoomEditor(){
+export function enableRoomEditor(onOpenVersions){
     if(style)return;
+    openVersions=onOpenVersions;
     style=document.createElement('style');
     style.textContent=rules;
     document.head.append(style);
@@ -184,5 +209,5 @@ export function disableRoomEditor(){
     observer?.disconnect();observer=null;
     unwatch?.();unwatch=null;
     detach(false);detach(true);
-    style?.remove();style=null;
+    style?.remove();style=null;openVersions=null;
 }

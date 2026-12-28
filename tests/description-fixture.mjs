@@ -75,7 +75,8 @@ export function fixture(){
     const ui=load('descriptions',{...env,...state,...versions});
     const gen=load('generation',{...state,...versions,promptManager:null,TriggerTrace:class{}});
     const api={...state,...versions,...rooms,...ui};
-    api.enableRoomEditor();
+    const opened=[];
+    api.enableRoomEditor(person=>opened.push(person));
     const input=(el,value)=>{
         el.value=value;
         const fn=el.handlers.input||el.oninput;
@@ -100,5 +101,5 @@ export function fixture(){
         return Object.assign(main,control);
     }
     function switchTo(name){c.room=name;api.syncRoomEditor(true);}
-    return {api,input,expanded,c,card,p,native,persona,wrap,avatar,form,submitted,panel,switchTo,writes,gen,personas};
+    return {api,input,expanded,opened,c,card,p,native,persona,wrap,avatar,form,submitted,panel,switchTo,writes,gen,personas};
 }
