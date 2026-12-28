@@ -6,13 +6,14 @@ import {readFileSync} from 'node:fs';
 const source=readFileSync(new URL('../index.js',import.meta.url),'utf8');
 const part=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to,source.indexOf(from)));
 const panel=new Function('document','Option','confirm','c',`
-    const main=document.main,ctx=()=>c,key=()=>c.room,subject=()=>c.id;
+    const personaPicker=()=>{},avatar=()=>"test",main=document.main,ctx=()=>c,key=()=>c.room,subject=()=>c.id;
     const settings=()=>c,save=()=>{},card=()=>c,original=()=>c,draft=()=>c.edit;
     const readUI=(_,get)=>get(),effective=()=>c,externalVersions=()=>c.external;
     const fail=e=>{c.error=e.message;},status=()=>{};
     const storeDraft=(_,v)=>{c.edit=v;},syncRoomEditor=()=>{};
+    const openDescriptions=({editor})=>{editor.guard();c.opened=true;};
     const icon=()=>document.createElement('span');
-    function rerender(){releaseAlternates();main.replaceChildren();profilesPage(false);}
+    function rerender(){releaseAlternates();main.replaceChildren();profilesPage(c.person);}
     ${part('const node=', 'function status(')}
     ${part('function button(', 'function searchable(')}
     ${part('function details(', 'function rerender(')}
@@ -42,9 +43,9 @@ class Element {
     select(){}
     focus(){this.focused=true;}
 }
-async function fixture(){
+async function fixture(person=true){
     const main=new Element('main');
-    const c={room:'room',id:'card',description:'원본 본문',accept:true,
+    const c={person,room:'room',id:'card',description:'원본 본문',accept:true,
         versions:{card:{'"여름"':{description:'여름 본문'}}},
         edit:{name:'여름',values:{description:'여름 본문'},note:'방 메모'},
         external:[{source:'Alternate Fields',name:'가을',description:'가을 본문'}]};
@@ -89,7 +90,7 @@ test('external copies preserve the original and validate duplicate names before 
 test('cancel and Escape preserve unsaved parent text, focus and scroll position',async()=>{
     const {c,click,escape,field,fill,find,main}=await fixture();
     escape();
-    fill('설명','임시 본문');
+    fill('페르소나 설명','임시 본문');
     main.scrollTop=24;
     await click('대체 설명 목록');
     await click('새 버전');
@@ -103,7 +104,7 @@ test('cancel and Escape preserve unsaved parent text, focus and scroll position'
     escape();
     assert.equal(main.scrollTop,24);
     assert.ok(find('대체 설명 목록').focused);
-    assert.equal(field('설명').value,'임시 본문');
+    assert.equal(field('페르소나 설명').value,'임시 본문');
     assert.equal(c.edit.values.description,'여름 본문');
 });
 test('deletion requires confirmation and leaves the current room untouched',async()=>{
@@ -129,9 +130,10 @@ test('a room change blocks both saving and applying',async()=>{
 });
 
 test('a stale panel cannot overwrite a newer inline edit',async()=>{
-    const {c,click}=await fixture();
+    const {c,click}=await fixture(false);
+    assert.ok(c.opened);
     c.edit={...c.edit,values:{description:'새 본문'}};
-    await click('이 방에 적용');
+    await click('대체 설명 목록');
     assert.match(c.error,/기본 편집창/);
     assert.equal(c.edit.values.description,'새 본문');
 });

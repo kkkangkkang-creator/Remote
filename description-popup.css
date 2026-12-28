@@ -1,0 +1,30 @@
+/* Scoped to the content of the SillyTavern popup. */
+.remote-descriptions{margin:auto;max-width:52rem;min-width:0;text-align:start;line-height:1.45;overflow-wrap:anywhere}
+.remote-descriptions :is(.rd-head,.rd-info,.rd-line,.rd-meta){display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.remote-descriptions :is(.rd-head strong,.rd-info span,.rd-meta small:first-child){flex:1 1 8em;min-width:0}
+.remote-descriptions .rd-head strong{font-size:1.1em}
+.remote-descriptions .rd-help{margin:8px 0;font-size:.875em}
+.remote-descriptions .rd-info{padding:6px 0;border-block:1px solid var(--SmartThemeBorderColor,currentColor);font-size:.9em}
+.remote-descriptions .rd-modified{font-weight:bold}
+.remote-descriptions .rd-row{margin:14px 0;padding:10px;border:1px solid var(--SmartThemeBorderColor,currentColor);border-radius:10px}
+.remote-descriptions .rd-row.rd-active{border-color:currentColor;box-shadow:inset 3px 0 currentColor}
+.remote-descriptions .rd-check{font-weight:bold}
+.remote-descriptions button.menu_button{display:inline-flex;justify-content:center;align-items:center;cursor:pointer;width:auto;min-height:36px;min-width:44px;margin:0;padding:5px 10px;font:inherit;font-size:.9em;touch-action:manipulation}
+.remote-descriptions button.rd-use:not(:disabled),.remote-descriptions button.rd-add{font-weight:bold;border-color:currentColor}
+.remote-descriptions button:disabled{cursor:default;opacity:.85}
+.remote-descriptions .rd-title{flex:1 1 9em;min-width:0;margin:0;width:auto;font:inherit;font-weight:600}
+.remote-descriptions textarea.rd-body{display:block;resize:vertical;width:100%;min-height:8em;max-height:60dvh;margin:8px 0 4px;font:inherit;line-height:1.5}
+.remote-descriptions .rd-meta{font-size:.9em;font-variant-numeric:tabular-nums}
+.remote-descriptions [hidden]{display:none!important}
+.remote-descriptions :focus-visible{outline:2px solid currentColor;outline-offset:1px}
+@media(pointer:coarse),(max-width:600px){
+    .remote-descriptions :is(button.menu_button,.rd-title){min-height:44px}
+    .remote-descriptions :is(input,textarea):focus{font-size:max(16px,1em)}
+    .remote-descriptions .rd-line{gap:5px}
+}
+@media(max-width:480px){
+    .remote-descriptions .rd-title{flex-basis:100%}
+    .remote-descriptions .rd-line{justify-content:flex-end}
+    .remote-descriptions .rd-check{margin-inline-end:auto}
+    .remote-descriptions .rd-row{padding:8px}
+}

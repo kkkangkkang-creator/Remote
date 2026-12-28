@@ -1,3 +1,4 @@
+import {openDescriptions,descriptionsOpen,closeDescriptions} from './descriptions.js';
 import {enableRoomEditor,syncRoomEditor,disableRoomEditor} from './room-editor.js';
 import {historyRows,limitFor,limits,editHistory} from './history.js';
 import {describeTrigger} from './triggers.js';
@@ -59,7 +60,7 @@ function diagnostics(parent){
         const available=fn=>typeof fn==='function'?'있음':'없음';
         const rect=panel.getBoundingClientRect();
         report.textContent=[
-            'Remote 0.8.2', '최근 입력 · '+lastInput,
+            'Remote 0.8.3', '최근 입력 · '+lastInput,
             '패널 · '+tabs[tab]+' '+Math.round(rect.width)+'×'+Math.round(rect.height),
             '플로팅 · '+(fab.hidden?'숨김':'표시'),
             '채팅 조회 · '+available(c.getCurrentChatId),
@@ -480,6 +481,7 @@ function switchRoom(){
     if(!dock.isConnected)mountDock();
     setQrOpen(false);mountQr();
     awaitingPrompt='';truncated=false;
+    closeDescriptions();
     close(true);
     syncRoomEditor(true);
     checkContext();
@@ -745,8 +747,7 @@ function personaPicker(){
     if(ctx().mainApi!=='openai'||Number(ctx().powerUserSettings.persona_description_position)!==0)
         hint(p,'설명 교체는 채팅 완성의 프롬프트 방식에서 지원해. 그 외에는 추가 설명만 적용돼.');
 }
-// Shortcuts in SillyTavern's editors open the same list as the Remote panel.
-// Never dispatch input or change events on the host's description fields.
+// The character shortcut goes directly to the host popup, with no panel behind it.
 const editorButtons=new Map();
 function openEditorVersions(person){
     const c=ctx(),index=person?3:4;
@@ -758,6 +759,9 @@ function openEditorVersions(person){
     }
     if(person&&!avatar())throw Error('페르소나를 먼저 선택해 줘.');
     if(!key(c))throw Error('대체 설명을 적용할 채팅을 먼저 열어 줘.');
+    if(!person&&(panel.hidden||tab!==4)){
+        return openDescriptions({trigger:editorButtons.get(false)});
+    }
     const current=main?.querySelector('.alt-trigger');
     if(panel.hidden||tab!==index||current?.dataset.subject!==subject(person)){
         open(index,'기본 편집창');
@@ -844,14 +848,6 @@ function showAlternates({person,base,edit,versions,id,choices,refresh,guard,canR
     }
     const back=button(top,'설명 편집',dismiss,'alt-back');
     back.prepend(icon(back,'back'));
-    const native=!person&&document.querySelector?.('#description_div .alt_alt_descriptions_button');
-    if(native)button(top,'원본 관리 ↗',()=>{
-        guard();
-        if(!native.isConnected)throw Error('원본 확장 버튼을 찾을 수 없어.');
-        if(!canReplace())return;
-        if(note.value!==(edit.note||'')&&!confirm('이 방의 추가 설명을 저장하지 않고 나갈까?'))return;
-        close(true);native.click();
-    },'plain');
     const plus=button(top,'새 버전',b=>startEdit({name:'',description:''},b),'primary');
     plus.prepend(icon(plus,'plus'));
     function render(focusName){
@@ -990,11 +986,20 @@ function profilesPage(person){
     }else if(ctx().groupId!=null || !card())return hint(box('캐릭터'),'대체 설명은 1인 채팅에서만 쓸 수 있어.');
     const p=node('section',main,'','description-editor');
     const base=original(person).description,edit=draft(person),id=subject(person),chat=key();
-    const versions=settings().versions[id]||{};
+    const versions=settings().versions[id]??={};
     const choices=[];
     const heading=row(p);
     node('strong',heading,'이 방의 설명','grow');
-    const trigger=button(heading,'대체 설명 목록',()=>showAlternates({person,base,edit,versions,id,choices,refresh,guard,canReplace,apply,text,note,trigger}),'alt-trigger');
+    const trigger=button(heading,'대체 설명 목록',()=>{
+        if(person)return showAlternates({person,base,edit,versions,id,choices,refresh,guard,canReplace,apply,text,note,trigger});
+        return openDescriptions({trigger,editor:{text,name,note,guard},finish:used=>{
+            if(!trigger.isConnected)return;
+            if(used){
+                rerender('이 방의 설명을 바꿨어.');
+                main?.querySelector('.alt-trigger')?.focus({preventScroll:true});
+            }else refresh();
+        }});
+    },'alt-trigger');
     trigger.dataset.subject=id;
     trigger.title=person?'페르소나 대체 설명':'캐릭터 대체 설명';
     const line=row(p);
@@ -2120,7 +2125,7 @@ function listen(name,fn){
     listeners.push(()=>eventSource.removeListener(event,fn));
 }
 function escape(e){
-    if(e.key!=='Escape')return;
+    if(e.key!=='Escape'||descriptionsOpen())return;
     if(!panel.hidden&&menu&&!menu.hidden){e.stopPropagation();toggleMenu();return;}
     if(altView){e.stopPropagation();altView.dismiss();return;}
     if(qrDrawer&&!qrDrawer.hidden){e.stopPropagation();setQrOpen(false);qrButton.focus();}
@@ -2129,7 +2134,7 @@ function escape(e){
 }
 function addStyles(scope){
     const css=node('link',scope);
-    css.rel='stylesheet';css.href=new URL('./style.css?v=0.8.2',import.meta.url).href;
+    css.rel='stylesheet';css.href=new URL('./style.css?v=0.8.3',import.meta.url).href;
     css.onerror=()=>{if(css.isConnected)fail(Error('리모컨 스타일을 불러오지 못했어. 새로고침해 줘.'));};
 }
 export function onEnable(){
@@ -2161,7 +2166,11 @@ export function onEnable(){
     globalThis.remoteReleaseCard=gen.capturePrompt;
     listen('CHAT_CHANGED',switchRoom);
     enableRoomEditor();
-    listen('CHARACTER_EDITOR_OPENED',()=>syncRoomEditor(true));
+    const descriptionStyles=node('link',document.head);
+    descriptionStyles.rel='stylesheet';
+    descriptionStyles.href=new URL('./description-popup.css?v=0.8.3',import.meta.url).href;
+    listeners.push(()=>descriptionStyles.remove());
+    listen('CHARACTER_EDITOR_OPENED',()=>syncRoomEditor(true,true));
     listen('CHARACTER_EDITED',()=>syncRoomEditor());
     listen('CHARACTER_PAGE_LOADED',()=>syncRoomEditor());
     mountEditorButtons();
@@ -2233,6 +2242,7 @@ export function onDisable(){
     releaseAlternates();unmountQr();
     for(const b of editorButtons.values())b.remove();
     editorButtons.clear();
+    closeDescriptions();
     disableRoomEditor();
     dock.remove();dock=strip=quick=profileBtn=profileText=portrait=lastPortrait=null;
     warningButton=floatCount=floatWarning=panelTitle=caption=menu=menuButton=panelWarning=null;
