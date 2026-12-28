@@ -268,9 +268,6 @@ details[open]>summary:before{transform:rotate(90deg)}
 .people .row{gap:3px;min-height:42px}
 .people .item{border:none;padding:4px 6px}
 .people img{width:26px;height:26px}
-.save-actions{padding-top:2px;gap:5px}
-.save-actions button{flex:1}
-.save-actions button.action{flex:0 0 36px}
 .cleanup{margin-top:6px;border-top:1px solid var(--line);padding-top:4px}
 .cleanup summary{padding:4px 0;font-weight:650}
 .cleanup .row{padding:4px 0}
@@ -319,41 +316,49 @@ details[open]>summary:before{transform:rotate(90deg)}
 .clear-choices{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:7px 10px;margin-top:8px}
 .clear-choices button{flex:1;font-size:12px}
 @media(max-width:360px){.history-controls button.action{padding:0 3px;gap:3px}}
-/* Description versions */
-.description-editor button,.alternates button{
-    display:inline-flex;align-items:center;justify-content:center;gap:5px;
-    word-break:keep-all;overflow-wrap:anywhere;font-size:13px;line-height:1.35;
-}
-.description-editor .row+.row{margin-top:8px}
-.alt-trigger,.alt-reset{flex:none;color:var(--accent)}
-.alt-trigger{background:var(--band);border-color:var(--accent)}
-.description-editor .save-actions button{flex:1 1 auto}
-.alt-header{
-    position:sticky;top:-8px;z-index:2;display:flex;align-items:center;flex-wrap:wrap;
-    gap:4px;padding:6px 0 8px;background:var(--paper);
-}
-.alt-header .alt-back{margin-right:auto}
-.alt-header button.plain{font-size:12px;padding-inline:5px}
-.alt-header .icon{width:16px;height:16px}
-.alt-card{padding:11px;scroll-margin-top:60px}
-.alt-card.active{border-color:var(--on);box-shadow:inset 0 0 0 .5px var(--on)}
-.alt-card strong,.description-editor strong{font-size:14px}
-.alt-active{font-size:12px;color:var(--on);background:var(--ont);padding:3px 7px;border-radius:6px;white-space:nowrap;font-weight:700}
-.alt-tokens{margin-inline-start:auto;font-variant-numeric:tabular-nums}
-.alt-preview{margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
-.alt-preview.collapsed{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
-.alt-actions{display:flex;align-items:stretch;justify-content:flex-end;flex-wrap:wrap;gap:6px;border-top:1px solid var(--sep);padding-top:8px}
-.alt-actions .plain{margin-inline-end:auto;padding-inline:6px}
-.alt-use{min-width:38%}
-.alt-card.editing textarea{min-height:clamp(132px,33dvh,320px)}
-.alt-card.editing .row{margin-block:6px}
-.alt-card.editing .alt-actions button{flex:1 1 auto}
-.alt-card.editing .alt-actions{position:sticky;bottom:-12px;background:var(--card);padding-bottom:8px}
-.alt-card.editing input,.alt-card.editing textarea,.description-editor :is(input,textarea,select){border-color:var(--soft)}
+/* Compact version lists, shared by the character and persona editors. */
+.rd{--rd-height:36px;--rd-action:60px;min-width:0}
+.rd-bar,.rd-line,.rd-toggle,.rd-add{display:flex;align-items:center}
+.rd-bar{gap:5px;padding:0 2px 6px}
+.rd-bar strong{font-size:13px}
+.rd-bar button,.rd-line button{min-height:var(--rd-height);padding:0 6px;font-size:12px;border:0;background:transparent;white-space:nowrap}
+.rd-bar .rd-add{position:relative;gap:3px;padding-inline:9px;color:var(--accent);isolation:isolate}
+.rd-add::before,.rd-use::before{content:'';position:absolute;inset:calc((var(--rd-height) - 26px)/2) 0;z-index:-1;border-radius:6px;background:var(--tint)}
+.rd-add .icon{width:14px}
+.rd-list{background:var(--card);border:1px solid var(--line);border-radius:10px}
+.rd-item+.rd-item{border-top:1px solid var(--sep)}
+.rd-line{display:grid;grid-template-columns:minmax(0,1fr) var(--rd-action) 44px;padding:0 3px;gap:3px}
+#panel:has(.rd) header{min-height:46px;padding-block:4px}
+#panel:has(.rd) .page-title{font-size:16px}
+#panel:has(.rd) footer{min-height:32px;padding:5px 12px;font-size:11.5px}
+main:has(.rd){padding-top:2px}
+.rd-line .rd-toggle{flex:1;min-width:0;text-align:left;font-size:13px;font-weight:550;gap:6px;padding-inline:6px 0}
+.rd-toggle .icon{width:13px;color:var(--soft);transform:rotate(-90deg)}
+.rd-toggle[aria-expanded=true] .icon{transform:none;color:var(--accent)}
+.rd-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.rd-line .rd-use{position:relative;isolation:isolate;flex:0 0 var(--rd-action);color:var(--accent);padding:0}
+.rd-line .rd-remove{flex:0 0 44px;color:var(--error);font-weight:500}
+.rd-item:first-child .rd-line{border-radius:9px 9px 0 0}
+.rd-item:last-child:not(:has(.rd-editor)) .rd-line{border-bottom-left-radius:9px;border-bottom-right-radius:9px}
+.rd-item.rd-active .rd-line{background:var(--ont);color:var(--on)}
+.rd-active .rd-toggle,.rd-active .rd-toggle .icon,.rd-line .rd-use:disabled{color:var(--on);cursor:pointer;font-weight:700}
+.rd-line .rd-use:disabled{cursor:default}
+.rd-use:disabled::before{display:none}
+.rd-editor{padding:4px 10px 9px}
+.rd-editor input:not([type=range]){font-size:13px;font-weight:600;height:33px;margin-bottom:6px}
+.rd-editor textarea,.rd-extra textarea{font-size:13px;line-height:1.55;min-height:90px;padding:7px 8px;resize:vertical}
+.rd-editor textarea{height:clamp(110px,24dvh,225px)}
+.rd-editor .row{margin-top:5px}
+.rd-editor small{font-size:11.5px;font-variant-numeric:tabular-nums}
+.rd-extra,.rd-picker{padding:0 4px}
+.rd-picker{border-bottom:1px solid var(--line);margin-bottom:6px}
+.rd-picker[open]{padding-bottom:8px}
+.rd-picker>summary,.rd-extra>summary{display:flex;align-items:center;min-height:36px;margin:0;color:var(--soft);font-size:12px}
+.rd button:focus-visible{outline-offset:-2px}
 @media(pointer:coarse),(max-width:600px){
-    .alternates button,.description-editor :is(button,input:not([type="range"]),select,summary){min-height:44px;min-width:44px}
-    .description-editor summary{padding-block:12px}
-    .alt-card.editing input:not([type="range"]){height:44px}
+    .rd{--rd-height:40px}
+    .rd-extra>summary,.rd-picker>summary{min-height:40px}
+    .rd-editor :is(input:not([type=range]),textarea):focus,.rd-extra textarea:focus{font-size:16px}
 }
 @media(pointer:coarse){
     .qr-row,.qr-set,.row:has(.power){min-height:44px}

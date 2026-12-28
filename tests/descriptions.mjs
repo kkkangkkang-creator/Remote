@@ -1,139 +1,143 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {fixture} from './description-fixture.mjs';
 
-// Run the actual panel handlers with a small DOM and independent, in-memory rooms.
-const source=readFileSync(new URL('../index.js',import.meta.url),'utf8');
-const part=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to,source.indexOf(from)));
-const panel=new Function('document','Option','confirm','c',`
-    const personaPicker=()=>{},avatar=()=>"test",main=document.main,ctx=()=>c,key=()=>c.room,subject=()=>c.id;
-    const settings=()=>c,save=()=>{},card=()=>c,original=()=>c,draft=()=>c.edit;
-    const readUI=(_,get)=>get(),effective=()=>c,externalVersions=()=>c.external;
-    const fail=e=>{c.error=e.message;},status=()=>{};
-    const storeDraft=(_,v)=>{c.edit=v;},syncRoomEditor=()=>{};
-    const openDescriptions=({editor})=>{editor.guard();c.opened=true;};
-    const icon=()=>document.createElement('span');
-    function rerender(){releaseAlternates();main.replaceChildren();profilesPage(c.person);}
-    ${part('const node=', 'function status(')}
-    ${part('function button(', 'function searchable(')}
-    ${part('function details(', 'function rerender(')}
-    ${part('let altView;', '// Browser-only view state')}
-    rerender();
-    return ()=>altView.dismiss();
-`);
-class Element {
-    constructor(tag){
-        this.tag=tag;this.children=[];this.dataset={};this.scrollTop=0;
-        this.classList={add:s=>this.className+=' '+s};
-    }
-    setAttribute(k,v){this[k]=v;}
-    add(el){this.append(el);}
-    append(el){el.remove();this.children.push(el);el.parent=this;}
-    prepend(el){el.remove();this.children.unshift(el);el.parent=this;}
-    replaceChildren(){for(const el of [...this.children])el.remove();}
-    remove(){
-        if(this.parent)this.parent.children.splice(this.parent.children.indexOf(this),1);
-        this.parent=null;
-    }
-    get isConnected(){return this.tag==='main'||!!this.parent?.isConnected;}
-    visible(){return this.hidden?[]:[this,...this.children.flatMap(el=>el.visible())];}
-    querySelector(cls){return this.visible().find(el=>el.className===cls.slice(1));}
-    closest(tag){return this.tag===tag?this:this.parent.closest(tag);}
-    scrollIntoView(){}
-    select(){}
-    focus(){this.focused=true;}
+for(const person of [false,true]){
+    test((person?'persona':'card')+' shows compact rows and expands exactly one editable body',async()=>{
+        const {api,input,panel,switchTo}=fixture();
+        const first=api.addVersion(person);
+        api.selectVersion(person,first.id);
+        switchTo('two');api.selectVersion(person,first.id);
+        const page=panel(person);
+        assert.equal(page.find('rd-editor').length,0);
+        const row=page.find('rd-line')[1];
+        assert.deepEqual(row.children.map(e=>e.className),['rd-toggle','rd-use','rd-remove']);
+        row.children[0].onclick();
+        const field=page.find('rd-editor')[0].children[1];
+        input(field,'숲');input(field,'숲길');
+        assert.equal(page.find('rd-line').length,3);
+        assert.equal(page.find('rd-editor').length,1);
+        assert.equal(api.versionList(person).length,2);
+        assert.equal(api.draft(person).values.description,'숲길');
+        const name=page.find('rd-editor')[0].children[0];
+        name.value='긴 이름'.repeat(20);name.onchange();
+        assert.equal(api.draft(person).name,name.value);
+        page.find('rd-toggle')[1].onclick();
+        assert.equal(page.find('rd-editor').length,1);
+        page.find('rd-toggle')[1].onclick();
+        assert.equal(page.find('rd-editor').length,0);
+        page.find('rd-add')[0].onclick();
+        assert.equal(page.find('rd-editor')[0].children[1].value,'숲길');
+        assert.equal(api.versionList(person).length,3);
+        assert.ok(page.collapse());
+        page.dispose();await api.flushVersions();
+        switchTo('one');assert.equal(api.draft(person).versionId,first.id);
+        assert.notEqual(api.draft(person).values.description,'숲길');
+    });
 }
-async function fixture(person=true){
-    const main=new Element('main');
-    const c={person,room:'room',id:'card',description:'원본 본문',accept:true,
-        versions:{card:{'"여름"':{description:'여름 본문'}}},
-        edit:{name:'여름',values:{description:'여름 본문'},note:'방 메모'},
-        external:[{source:'Alternate Fields',name:'가을',description:'가을 본문'}]};
-    const escape=panel({main,createElement:t=>new Element(t)},class extends Element{},()=>c.accept,c);
-    const find=(s,i=0)=>main.visible().filter(el=>el.tag==='button'&&el.textContent===s)[i];
-    const click=(s,i)=>find(s,i).onclick();
-    const field=s=>main.visible().find(el=>el['aria-label']===s);
-    const fill=(s,v)=>{const el=field(s);el.value=v;el.oninput?.();};
-    await click('대체 설명 목록');
-    return {c,click,field,fill,escape,find,main};
-}
-test('saving a shared edit keeps the applied snapshot until explicitly applied',async()=>{
-    const {c,click,fill,main,find}=await fixture();
-    assert.equal(find('공용 버전 삭제'),undefined);
-    await click('편집');
-    fill('대체 설명 본문','수정 본문');
-    await click('공용에만 저장');
-    assert.equal(c.edit.values.description,'여름 본문');
-    assert.equal(c.versions.card['"여름"'].description,'수정 본문');
-    const active=main.visible().filter(e=>e.className==='alt-card active');
-    assert.equal(active.length,1);
-    assert.equal(active[0].querySelector('.alt-preview').textContent,'여름 본문');
-    await click('이 방에 적용',1);
-    assert.deepEqual(c.edit,{name:'여름',values:{description:'수정 본문'},note:'방 메모'});
-    await click('원본 복원');
-    assert.deepEqual(c.edit,{name:'',values:{},note:'방 메모'});
+test('existing Alternate Fields and legacy arrays are editable, with scoped deletion',async()=>{
+    const {api,card,panel,c,input,writes}=fixture();
+    const ext=card.data.extensions;
+    ext.alternate_fields={alt_descriptions:[{title:'가을',content:'단풍',tag:7}],alt_scenarios:['마을']};
+    ext.alternate_descriptions=['옛 설명'];
+    const page=panel(false);
+    page.find('rd-use')[1].onclick();
+    assert.equal(api.draft(false).values.description,'단풍');
+    page.find('rd-toggle')[1].onclick();
+    input(page.find('rd-editor')[0].children[1],'낙엽');
+    await api.flushVersions();
+    assert.equal(ext.alternate_fields.alt_descriptions[0].content,'낙엽');
+    assert.equal(ext.alternate_fields.alt_descriptions[0].tag,7);
+    c.accept=false;page.find('rd-remove')[1].onclick();
+    assert.equal(api.versionList(false).length,2);
+    c.accept=true;page.find('rd-remove')[1].onclick();
+    await api.flushVersions();
+    assert.deepEqual(ext.alternate_fields.alt_descriptions,[]);
+    assert.deepEqual(ext.alternate_fields.alt_scenarios,['마을']);
+    assert.equal(api.draft(false).values.description,'낙엽');
+    api.removeVersion(false,api.versionList(false)[0].id);
+    await api.flushVersions();
+    assert.deepEqual(ext.alternate_descriptions,[]);
+    assert.equal(writes.at(-1).key,'alternate_descriptions');
+    page.dispose();panel(false);
+    assert.equal(api.versionList(false).length,0);
 });
-test('external copies preserve the original and validate duplicate names before saving',async()=>{
-    const {c,click,fill,field}=await fixture();
-    await click('복사해서 편집',1);
-    assert.equal(field('대체 설명 본문').value,'가을 본문');
-    fill('대체 설명 이름','여름');
-    await click('저장 후 이 방에 적용');
-    assert.match(c.error,/같은 이름/);
-    fill('대체 설명 이름','겨울');
-    fill('대체 설명 본문','겨울 본문');
-    await click('저장 후 이 방에 적용');
-    assert.equal(c.external[0].description,'가을 본문');
-    assert.equal(c.edit.values.description,'겨울 본문');
-    assert.equal(c.versions.card['"겨울"'].description,'겨울 본문');
+test('TopSlideBar and old Remote versions remain available and deletable',()=>{
+    const {api,c}=fixture();
+    c.extensionSettings.topSlideBar={personaVariants:{'guest.png':[{name:'여름',text:'햇살'}]}};
+    api.settings().versions[api.subject(true)]={'"봄"':{description:'벚꽃'}};
+    const [top,local]=api.versionList(true);
+    api.selectVersion(true,top.id);
+    api.removeVersion(true,local.id);api.removeVersion(true,top.id);
+    assert.deepEqual(api.versionList(true),[]);
+    assert.equal(api.effective(true).description,'햇살');
 });
-test('cancel and Escape preserve unsaved parent text, focus and scroll position',async()=>{
-    const {c,click,escape,field,fill,find,main}=await fixture();
-    escape();
-    fill('페르소나 설명','임시 본문');
-    main.scrollTop=24;
-    await click('대체 설명 목록');
-    await click('새 버전');
-    await click('현재 설명 가져오기');
-    c.accept=false;
-    escape();
-    assert.equal(field('대체 설명 본문').value,'임시 본문');
-    c.accept=true;
-    await click('취소');
-    assert.ok(find('새 버전').focused);
-    escape();
-    assert.equal(main.scrollTop,24);
-    assert.ok(find('대체 설명 목록').focused);
-    assert.equal(field('페르소나 설명').value,'임시 본문');
-    assert.equal(c.edit.values.description,'여름 본문');
+test('old snapshots fork only when both name and body match, stale panel cannot change another chat',async()=>{
+    const {api,c,card,panel,switchTo}=fixture();
+    card.data.extensions.alternate_fields={alt_descriptions:[{title:'봄',content:'정원'}]};
+    const k=api.subject(false);
+    for(const room of ['one','two','three']){
+        c.room=room;api.room().edits={[k]:{name:'봄',values:{description:room==='three'?'다른 글':'정원'},note:''}};
+    }
+    switchTo('one');const page=panel(false);
+    api.writeBody(false,'화단');
+    const late=page.find('rd-remove')[1];
+    switchTo('two');late.onclick();assert.equal(api.effective(false).description,'정원');
+    switchTo('three');assert.equal(api.effective(false).description,'다른 글');
+    await api.flushVersions();assert.equal(api.versionList(false).length,2);
 });
-test('deletion requires confirmation and leaves the current room untouched',async()=>{
-    const {c,click}=await fixture();
-    await click('편집');
-    c.accept=false;
-    await click('공용 버전 삭제');
-    assert.ok(c.versions.card['"여름"']);
-    c.accept=true;
-    await click('공용 버전 삭제');
-    assert.deepEqual(c.versions.card,{});
-    assert.equal(c.edit.values.description,'여름 본문');
+test('in-flight card edits are serialized and stay with their target',async()=>{
+    const {api,card,c,writes}=fixture();
+    let release;
+    c.pause=()=>new Promise(resolve=>{release=resolve;c.pause=null;});
+    const first=api.addVersion(false);
+    api.editVersion(false,first.id,{description:'다음 내용'});
+    c.characters.push({avatar:'river.png',data:{extensions:{}}});
+    c.characterId=1;
+    release();await api.flushVersions();
+    assert.equal(writes.length,2);
+    assert.equal(card.data.extensions.alternate_fields.alt_descriptions[0].content,'다음 내용');
+    assert.deepEqual(c.characters[1].data.extensions,{});
 });
-test('a room change blocks both saving and applying',async()=>{
-    const {c,click,fill}=await fixture();
-    await click('편집');
-    fill('대체 설명 이름','다른 이름');
-    c.room='next';
-    await click('저장 후 이 방에 적용');
-    assert.match(c.error,/대상이 바뀌었어/);
-    assert.deepEqual(Object.keys(c.versions.card),['"여름"']);
-    assert.equal(c.edit.name,'여름');
+test('failure reports unsaved edits and permits retry',async()=>{
+    const {api,card,c}=fixture();c.fail=true;
+    api.addVersion(false);await api.flushVersions();
+    assert.equal(api.cardSaveState(),'error');
+    assert.equal(card.data.extensions.alternate_fields,undefined);
+    c.fail=false;await api.flushVersions();
+    assert.equal(api.cardSaveState(),'');
+    assert.equal(card.data.extensions.alternate_fields.alt_descriptions.length,1);
 });
-
-test('a stale panel cannot overwrite a newer inline edit',async()=>{
-    const {c,click}=await fixture(false);
-    assert.ok(c.opened);
-    c.edit={...c.edit,values:{description:'새 본문'}};
-    await click('대체 설명 목록');
-    assert.match(c.error,/기본 편집창/);
-    assert.equal(c.edit.values.description,'새 본문');
+test('a legacy Remote record is retained until the replacement card write succeeds',async()=>{
+    const {api,c,card}=fixture();
+    const old=api.settings().versions[api.subject(false)]={'"보관본"':{description:'기존 원고'}};
+    api.selectVersion(false,api.versionList(false)[0].id);
+    c.fail=true;
+    api.writeBody(false,'수정한 원고');
+    await api.flushVersions();
+    assert.equal(old['"보관본"'].description,'기존 원고');
+    c.fail=false;await api.flushVersions();
+    assert.deepEqual(old,{});
+    assert.equal(card.data.extensions.alternate_fields.alt_descriptions[0].content,'수정한 원고');
+    assert.equal(api.effective(false).description,'수정한 원고');
+});
+test('deleting one legacy entry keeps the remaining links stable after a reload',async()=>{
+    const {api,card}=fixture();
+    card.data.extensions.alternate_descriptions=['꽃','나무'];
+    const [a,b]=api.versionList(false);
+    api.selectVersion(false,b.id);
+    api.removeVersion(false,a.id);await api.flushVersions();
+    assert.equal(api.effective(false).description,'나무');
+    assert.equal(api.draft(false).versionId,b.id);
+});
+test('generation reads the linked character version and restores the original afterwards',async()=>{
+    const {api,gen,c,card}=fixture();
+    api.writeBody(false,'온실');api.writeNote(false,'아침');
+    await api.flushVersions();
+    gen.start('normal',{},true);
+    assert.equal(c.characters[0].description,'온실\n\n아침');
+    assert.equal(card.description,'카드 본문');
+    gen.capturePrompt([]);
+    assert.equal(c.characters[0],card);
+    gen.finish();
 });

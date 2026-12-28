@@ -175,59 +175,9 @@ export async function restore(target,valid) {
 
 export const subject = person => JSON.stringify([person?'persona':'card',person?avatar():owner()]);
 export function original(person) {
-    if(person) return {description:ctx().powerUserSettings.persona_description || ''};
+    if(person){
+        const p=ctx().powerUserSettings;
+        return {description:p.persona_descriptions?.[avatar()]?.description??p.persona_description??''};
+    }
     return {description:card()?.description??card()?.data?.description??''};
-}
-// Read other extensions' data in place. Store a snapshot only when the user picks a version.
-export function externalVersions(person){
-    const result=[];
-    function collect(source,items){
-        if(!Array.isArray(items))return;
-        for(const [i,item] of items.entries()){
-            const text=typeof item==='string'?item:person?item?.text:item?.content??item?.description;
-            if(typeof text!=='string')continue;
-            const name=String((person?item?.name:item?.title)||'').trim()||'버전 '+(i+1);
-            if(!result.some(v=>v.name===name&&v.description===text))result.push({source,name,description:text});
-        }
-    }
-    if(person)collect('TopSlideBar',ctx().extensionSettings.topSlideBar?.personaVariants?.[avatar()]);
-    else{
-        const ext=card()?.data?.extensions;
-        collect('Alternate Fields',ext?.alternate_fields?.alt_descriptions);
-        collect('Alternate Fields',ext?.alternate_descriptions);
-    }
-    return result;
-}
-export function draft(person) {
-    return current()?.edits?.[subject(person)] || {values:{},note:'',name:''};
-}
-export function effective(person) {
-    const edit=draft(person);
-    // Older drafts may have additional fields. Only the description belongs to Remote now.
-    const data={description:edit.values?.description??original(person).description};
-    data.description=[data.description,edit.note].filter(Boolean).join('\n\n');
-    return data;
-}
-export function storeDraft(person,value) {
-    const edits=room().edits??={},id=subject(person);
-    const next=copy(value);
-    if(!person&&edits[id]?.values){
-        const {description,...retired}=edits[id].values;
-        next.values={...retired,...next.values};
-    }
-    edits[id]=next;
-    save();
-}
-// Validate live toggle values on every send, but reuse the snapshot if nothing changed.
-let previous, previousLength;
-export function stamp() {
-    const override=switches(), rows=order();
-    const info={...snapshot(),persona:draft(true).name,character:draft(false).name};
-    const enabled=e=>override[e.identifier]??!!e.enabled;
-    if(previous && rows.length===previousLength &&
-        Object.keys(info).every(k=>info[k]===previous[k]) &&
-        rows.every(e=>previous.toggles[e.identifier]===enabled(e)))return previous;
-    previousLength=rows.length;
-    previous={...info,toggles:Object.fromEntries(rows.map(e=>[e.identifier,enabled(e)]))};
-    return previous;
 }

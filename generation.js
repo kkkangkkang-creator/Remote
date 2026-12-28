@@ -2,7 +2,8 @@ import {rawRecord,pruneHistory} from './history.js';
 import {TriggerTrace} from './triggers.js';
 import {promptManager} from '../../../openai.js';
 import * as worldInfo from '../../../world-info.js';
-import {ctx, key, draft, effective, switches, stamp, current, settings, card} from './state.js';
+import {ctx, key, switches, current, settings, card, avatar} from './state.js';
+import {draft,effective,stamp} from './version-store.js';
 
 export const loreId = e => JSON.stringify([e.world,e.uid]);
 // A slash cannot occur in a SillyTavern filename. Only room.added supplies this book.
@@ -59,14 +60,14 @@ export async function applyLore(groups) {
 }
 
 // Substitute a transient card during field resolution. Never edit the saved card object.
-let release=()=>{}, unhook=()=>{}, timer, pending, scanning=false, injected=false;
+let release=()=>{}, releasePersona=()=>{}, unhook=()=>{}, timer, pending, scanning=false;
 export function releaseCard(){ release(); release=()=>{}; }
 export function finish() {
     clearTimeout(timer);
     releaseCard();
     unhook();
     unhook=()=>{};
-    if(injected){ctx().setExtensionPrompt('stRemotePersona','',0,0); injected=false;}
+    releasePersona();releasePersona=()=>{};
 }
 let batch;
 const forced=new Set();
@@ -77,7 +78,10 @@ export function forceEntries(rows){
 export function capturePrompt(chat){
     try{
         if(tracking()&&Array.isArray(chat))pending.trace?.capture(chat,ctx());
-    }finally{releaseCard();}
+    }finally{
+        releaseCard();
+        if(Number(ctx().powerUserSettings?.persona_description_position)===0)releasePersona();
+    }
 }
 export function reset() { finish(); batch=null; pending=null; scanning=false; forced.clear(); }
 function substituteCard() {
@@ -88,8 +92,8 @@ function substituteCard() {
     c.characters[index]=temp;
     release=()=>{ if(c.characters[index]===temp) c.characters[index]=base; };
 }
-function hookPromptManager(pm,person,overrides) {
-    const order=pm.getPromptOrderForCharacter, prepare=pm.preparePrompt;
+function hookPromptManager(pm,overrides) {
+    const order=pm.getPromptOrderForCharacter;
     let prior, result;
     function filtered(...args) {
         const list=order.apply(this,args);
@@ -97,15 +101,25 @@ function hookPromptManager(pm,person,overrides) {
         prior=list;
         return result=list.map(e=>Object.hasOwn(overrides,e.identifier)?{...e,enabled:overrides[e.identifier]}:e);
     }
-    function replace(p,...args) {
-        if(p.identifier==='personaDescription' && person!==undefined) p={...p,content:person};
-        return prepare.call(this,p,...args);
-    }
-    if(Object.keys(overrides).length)pm.getPromptOrderForCharacter=filtered;
-    if(person!==undefined)pm.preparePrompt=replace;
+    pm.getPromptOrderForCharacter=filtered;
     unhook=()=>{
-        if(pm.getPromptOrderForCharacter===filtered) pm.getPromptOrderForCharacter=order;
-        if(pm.preparePrompt===replace) pm.preparePrompt=prepare;
+        if(pm.getPromptOrderForCharacter===filtered)pm.getPromptOrderForCharacter=order;
+    };
+}
+function substitutePersona(){
+    const p=ctx().powerUserSettings,edit=draft(true);
+    if(!p||(!edit.note&&!Object.hasOwn(edit.values,'description')))return;
+    // Let the host resolve macros and placement exactly once. Never modify
+    // the persona's stored descriptor or restore over a later persona switch.
+    const base=p.persona_description,active=avatar();
+    // The host may serialize settings during generation. Serialize the original
+    // while its prompt builder reads the temporary text via trim/String.
+    const value=new String(effective(true).description);
+    Object.defineProperty(value,'toJSON',{value:()=>base});
+    p.persona_description=value;
+    releasePersona=()=>{
+        if(avatar()===active&&p.persona_description===value)p.persona_description=base;
+        releasePersona=()=>{};
     };
 }
 export function start(type,options,dry) {
@@ -127,16 +141,9 @@ export function start(type,options,dry) {
         }
     }
     if(!r?.edits && !r?.toggles)return;
-    const p=ctx().powerUserSettings, edit=draft(true);
-    const cc=ctx().mainApi==='openai' && promptManager;
-    let person;
-    if(edit.note || 'description' in edit.values) {
-        const full=effective(true).description;
-        if(cc && Number(p.persona_description_position)===0 && p.persona_description) person=full;
-        else {injected=true;ctx().setExtensionPrompt('stRemotePersona',p.persona_description?edit.note:full,0,0,true);}
-    }
     const overrides=switches();
-    if(cc && (person!==undefined || Object.keys(overrides).length)) hookPromptManager(cc,person,overrides);
+    if(ctx().mainApi==='openai'&&promptManager&&Object.keys(overrides).length)hookPromptManager(promptManager,overrides);
+    substitutePersona();
     substituteCard();
     timer=setTimeout(finish,60000);
 }

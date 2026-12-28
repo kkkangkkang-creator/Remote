@@ -1,51 +1,57 @@
 // Keep the native textarea, its expand control and keyboard shortcuts. The card
 // editor saves the entire form, even for unrelated edits, so isolate FormData too.
-import {ctx,card,key,draft,storeDraft} from './state.js';
+import {ctx,card,key,avatar,original as baseDescription} from './state.js';
+import {draft,writeBody,writeNote,watchVersions} from './version-store.js';
 
 const rules=`
 #descriptionWrapper[data-remote-description] #description_div{flex-wrap:wrap}
 #descriptionWrapper[data-remote-description="room"] > .extension_token_counter:has([data-token-counter="description_textarea"]){display:none!important}
-#remote-description-tools{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:.875em}
-#remote-description-tools strong{margin-inline-end:auto;overflow-wrap:anywhere}
-#remote-description-tools button{font:inherit;min-height:36px;width:auto;padding:4px 8px;margin:0}
-#remote-description-tools small{font:inherit;font-variant-numeric:tabular-nums}
-#remote-description-note{font:inherit;text-align:start}
-#remote-description-note[hidden],#remote-description-tools [hidden]{display:none!important}
-#remote-description-note textarea{display:block;width:100%;min-height:4em;resize:vertical;margin-top:4px}
-@media(pointer:coarse),(max-width:600px){#remote-description-tools button{min-height:44px}}
+.remote-description-tools{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:.875em}
+.remote-description-tools strong{margin-inline-end:auto;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.remote-description-tools button{font:inherit;min-height:30px;width:auto;padding:3px 7px;margin:0}
+.remote-description-tools small{font:inherit;font-variant-numeric:tabular-nums}
+.remote-description-note{font:inherit;text-align:start}
+.remote-description-note[hidden],.remote-description-tools [hidden]{display:none!important}
+.remote-description-note textarea{display:block;width:100%;min-height:4em;resize:vertical;margin-top:4px}
+@media(pointer:coarse),(max-width:600px){.remote-description-tools button{min-height:36px}}
 `;
-let mounted,observer,style;
-function target(){
+const mounts=new Map();
+let observer,style,unwatch;
+function target(person){
+    if(person){
+        const field=document.getElementById('persona_description');
+        if(field&&avatar()&&key())return {chat:key(),field,avatar:avatar()};
+        return;
+    }
     const c=ctx(),form=document.getElementById('form_create');
     if(!form||form.getAttribute('actiontype')!=='editcharacter'||c.menuType==='create'||c.groupId!=null)return;
-    const chat=key(c),avatar=card(c)?.avatar;
-    if(!chat||!avatar||document.getElementById('avatar_url_pole')?.value!==avatar)return;
+    const chat=key(c),who=card(c)?.avatar;
+    if(!chat||!who||document.getElementById('avatar_url_pole')?.value!==who)return;
     const field=document.getElementById('description_textarea');
     if(field?.parentElement?.id!=='descriptionWrapper'||field.form!==form||field.name!=='description')return;
-    return {chat,field,form,avatar};
+    return {chat,field,form,avatar:who};
 }
-function detach(){
-    if(!mounted)return;
-    mounted.dispose();
-    mounted=null;
+function detach(person){
+    mounts.get(person)?.dispose();
+    mounts.delete(person);
 }
-function mount({chat,field,form,avatar}){
+function mount(person,{chat,field,form,avatar}){
     const wrap=field.parentElement;
     const tools=document.createElement('div');
-    tools.id='remote-description-tools';
+    tools.className='remote-description-tools';
     const scope=document.createElement('strong'),counter=document.createElement('small');
     const toggle=document.createElement('button');
     toggle.className='menu_button';toggle.type='button';
     tools.append(scope,counter,toggle);
     const extra=document.createElement('label'),note=document.createElement('textarea');
-    extra.id='remote-description-note';extra.textContent='이 방의 추가 설명';
+    extra.className='remote-description-note';extra.textContent='이 방의 추가 설명';
     note.rows=2;note.className='text_pole';
     extra.append(note);
     // Snapshot the native value before displaying the first room overlay.
-    let base=field.value,shown=base,original=false,timer,revision=0;
+    let base=person?baseDescription(true).description:field.value,shown=base,original=false,timer,revision=0;
     function valid(){
-        const active=target();
-        return tools.isConnected&&active?.chat===chat&&active.field===field;
+        const active=target(person);
+        return tools.isConnected&&active?.chat===chat&&active.field===field&&active.avatar===avatar;
     }
     function count(){
         const ticket=++revision;
@@ -56,21 +62,29 @@ function mount({chat,field,form,avatar}){
         timer=setTimeout(async()=>{
             try{
                 const n=await ctx().getTokenCountAsync(value);
-                if(ticket===revision&&tools.isConnected)counter.textContent=n+' 토큰';
+                if(ticket===revision&&tools.isConnected){
+                    counter.textContent=n+' 토큰';
+                    if(person){
+                        const native=document.getElementById('persona_description_token_count');
+                        if(native)native.textContent=String(n);
+                    }
+                }
             }catch{/* Keep the character count when the tokenizer is unavailable. */}
         },350);
     }
     function show(cardMode,loaded=false){
         // Repeated editor-open notifications can arrive after the overlay was set.
-        if(original||(loaded&&field.value!==shown))base=field.value;
+        if(person)base=baseDescription(true).description;
+        else if(original||(loaded&&field.value!==shown))base=field.value;
         original=cardMode;
         wrap.dataset.remoteDescription=original?'card':'room';
         toggle.textContent=original?'이 방으로':'원본 편집';
-        scope.textContent=original?'카드 원본 · 공용':'이 방만 · 자동 저장';
-        const edit=draft(false);
+        const edit=draft(person);
+        scope.textContent=original?'원본 편집 중':edit.versionId?'적용 중 · '+edit.name:'수정 시 새 버전';
+        scope.title=scope.textContent;
         shown=original?base:(edit.values?.description??base);
         if(field.value!==shown)field.value=shown;
-        counter.hidden=original;
+        counter.hidden=original||person;
         if(note.value!==(edit.note||''))note.value=edit.note||'';
         extra.hidden=original||(!note.value&&document.activeElement!==note);
         if(!original)count();
@@ -83,62 +97,82 @@ function mount({chat,field,form,avatar}){
     function write(e){
         if(original)return;
         if(!valid()){
-            if(form.getAttribute('actiontype')==='editcharacter'&&document.getElementById('avatar_url_pole')?.value===avatar)
+            if(form&&form.getAttribute('actiontype')==='editcharacter'&&document.getElementById('avatar_url_pole')?.value===avatar)
                 e.stopImmediatePropagation();
             return;
         }
         // Do not run the host's card autosave handler for a room-only input.
         e.stopImmediatePropagation();
-        const edit=draft(false),values={...edit.values};
-        if(e.target===field){
-            shown=field.value;
-            if(shown===base)delete values.description;
-            else values.description=shown;
+        try{
+            if(e.target===field){
+                shown=field.value;
+                writeBody(person,shown);
+            }else writeNote(person,note.value);
+        }catch(error){
+            globalThis.toastr?.error(error.message,'Remote');
+            show(false);
         }
-        storeDraft(false,{...edit,values,note:note.value});
-        count();
     }
     function protectCard(e){
         if(!original&&form.getAttribute('actiontype')==='editcharacter'&&e.formData.get('avatar_url')===avatar)
             e.formData.set('description',base);
     }
     field.before(tools);field.after(extra);
-    form.addEventListener('formdata',protectCard);
+    form?.addEventListener('formdata',protectCard);
     field.addEventListener('input',write,true);
     note.oninput=write;
     // The expanded ST editor uses a jQuery synthetic input on some versions.
+    // The host's maximized editor uses jQuery.trigger after setting .value.
+    // Catch its native input first, before the global persona handler can save it.
+    function expanded(e){
+        if(original||!field.id||!e.target?.classList?.contains('maximized_textarea')||
+            e.target.dataset.for!==field.id||!valid())return;
+        e.stopImmediatePropagation();
+        field.value=e.target.value;
+        field.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+    document.addEventListener('input',expanded,true);
     const jq=globalThis.jQuery?.(field);
     function synthetic(e){if(!e.originalEvent)write(e);}
     jq?.on('input.stRemoteRoom',synthetic);
     show(false);
-    return {chat,field,tools,show,dispose(){
+    return {chat,field,avatar,tools,show,dispose(){
         clearTimeout(timer);
-        form.removeEventListener('formdata',protectCard);
+        form?.removeEventListener('formdata',protectCard);
         field.removeEventListener('input',write,true);
+        document.removeEventListener('input',expanded,true);
         jq?.off('input.stRemoteRoom',synthetic);
         note.oninput=null;
-        if(!original&&field.value===shown&&form.getAttribute('actiontype')==='editcharacter'
+        if(person&&!original&&field.value===shown)field.value=baseDescription(true).description;
+        if(!person&&!original&&field.value===shown&&form.getAttribute('actiontype')==='editcharacter'
             &&document.getElementById('avatar_url_pole')?.value===avatar)field.value=base;
         delete wrap.dataset.remoteDescription;
         tools.remove();extra.remove();
     }};
 }
-export function syncRoomEditor(reset=false,loaded=false){
+function syncOne(person,reset,loaded=false){
     if(!style)return;
-    const next=target();
-    if(!next)return detach();
-    if(mounted?.tools.isConnected&&mounted.chat===next.chat&&mounted.field===next.field){
+    const next=target(person),mounted=mounts.get(person);
+    if(!next)return detach(person);
+    if(mounted?.tools.isConnected&&mounted.chat===next.chat&&mounted.field===next.field&&mounted.avatar===next.avatar){
         if(reset||next.field.parentElement.dataset.remoteDescription==='room')mounted.show(false,loaded);
         return;
     }
-    detach();
-    mounted=mount(next);
+    detach(person);
+    mounts.set(person,mount(person,next));
+}
+export function syncRoomEditor(reset=false,loaded=false){
+    syncOne(false,reset,loaded);
+    syncOne(true,reset&&!loaded);
 }
 export function enableRoomEditor(){
     if(style)return;
     style=document.createElement('style');
     style.textContent=rules;
     document.head.append(style);
+    unwatch=watchVersions((person,reason)=>{
+        if(reason!=='save'&&reason!=='add')syncOne(person,true);
+    });
     const form=document.getElementById('form_create');
     if(form&&typeof MutationObserver==='function'){
         observer=new MutationObserver(()=>syncRoomEditor());
@@ -148,6 +182,7 @@ export function enableRoomEditor(){
 }
 export function disableRoomEditor(){
     observer?.disconnect();observer=null;
-    detach();
+    unwatch?.();unwatch=null;
+    detach(false);detach(true);
     style?.remove();style=null;
 }

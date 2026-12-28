@@ -1,187 +1,188 @@
-import {ctx,card,key,subject,draft,storeDraft,original,externalVersions,settings,save} from './state.js';
-import {syncRoomEditor} from './room-editor.js';
+import {ctx,subject,key,original} from './state.js';
+import {draft,versionList,addVersion,editVersion,selectVersion,removeVersion,writeNote,writeBody,watchVersions,cardSaveState,flushVersions} from './version-store.js';
 
-let currentPopup;
-export const descriptionsOpen=()=>!!currentPopup;
-export function closeDescriptions(){
-    if(!currentPopup)return;
-    const active=currentPopup;
-    currentPopup=null;
-    active.stop();
-    void active.popup.completeCancelled();
-}
-
-// Only the version library is shared. Applying a version takes a snapshot for
-// this chat, so later edits and deletions cannot silently rewrite other chats.
-export async function openDescriptions({trigger,editor,finish}){
-    if(currentPopup)return;
-    const c=ctx(),chat=key(),id=subject(false);
-    if(!chat||c.groupId!=null||!card()||c.menuType==='create')throw Error('캐릭터의 1인 채팅을 먼저 열어 줘.');
-    editor?.guard();
-    const base=original(false).description,initial=draft(false);
-    const library=settings().versions[id]??{};
-    const external=externalVersions(false);
-    let body=editor?.text.value??initial.values?.description??base;
-    let name=editor?.name.value??initial.name??'';
-    const note=editor?.note.value??initial.note??'';
-    let used=false,stopped=false;
-    const rows=new Set();
-    const root=document.createElement('div');
-    root.className='remote-descriptions';
-    function make(tag,parent,cls='',label=''){
-        const el=document.createElement(tag);
-        el.className=cls;el.textContent=label;parent.append(el);
-        return el;
+// One compact list for both native shortcuts and both Remote tabs.
+export function descriptionList(person,main,{node,button,icon,status}){
+    const chat=key(),who=subject(person);
+    const root=node('div',main,'','rd');
+    const bar=node('div',root,'','rd-bar');
+    const heading=node('strong',bar,'','grow');
+    const retry=button(bar,'저장 재시도',()=>flushVersions(),'warn');
+    const add=button(bar,'새 버전',()=>local(()=>{
+        const next=addVersion(person);
+        render(next.id,true);
+        message('현재 설명을 복제했어.');
+    }),'rd-add');
+    add.prepend(icon(add,'plus'));
+    const list=node('div',root,'','rd-list');
+    const extra=node('details',root,'','rd-extra');
+    const summary=node('summary',extra);
+    const note=node('textarea',extra);
+    note.rows=3;note.placeholder='이 채팅에서만 본문 뒤에 추가할 내용';
+    note.setAttribute('aria-label','이 방의 추가 설명');
+    const base=original(person).description;
+    let expanded,busy=false,disposed=false,timer,sequence=0;
+    const valid=()=>!disposed&&root.isConnected&&chat===key()&&who===subject(person);
+    function local(fn){
+        if(!valid())return;
+        busy=true;
+        try{return fn();}finally{busy=false;}
     }
-    function valid(){
-        return !stopped&&chat===key()&&id===subject(false)&&ctx().groupId==null;
+    function message(text){
+        const state=!person&&cardSaveState();
+        retry.hidden=state!=='error';
+        if(!retry.hidden)return status('카드 저장 실패 · 변경 내용이 아직 저장되지 않았어.',true);
+        status(text||(state==='saving'?'카드 저장 중…':person?'페르소나에 자동 저장':'카드에 자동 저장 · 내보낼 때 포함'));
     }
-    function action(parent,label,fn,cls=''){
-        const el=make('button',parent,'menu_button '+cls,label);
-        el.type='button';
-        el.onclick=()=>{if(valid())fn();};
-        return el;
+    function updateNote(){
+        const value=draft(person).note||'';
+        if(note.value!==value)note.value=value;
+        summary.textContent='이 방의 추가 설명'+(value?' · '+value.length+'자':'');
     }
-    const header=make('div',root,'rd-head');
-    make('strong',header,'',card().name+' · 대체 설명');
-    const add=action(header,'＋ 새로 추가',()=>duplicate(),'rd-add');
-    make('p',root,'rd-help','제목과 본문은 공용 버전에 자동 저장돼. 사용을 누르면 이 방의 설명만 바뀌어.');
-    const info=make('div',root,'rd-info');
-    const status=make('span',info);
-    status.setAttribute('aria-live','polite');
-    const keep=action(info,'현재 내용 저장',()=>duplicate());
-    const restore=action(info,'원본 사용',()=>apply('',base,true));
-    const list=make('div',root,'rd-list');
-    function matching(){
-        const matches=[...rows].filter(r=>r.text.value.trim()===body.trim());
-        return matches.find(r=>r.label===name)||matches[0];
-    }
+    note.oninput=()=>local(()=>{writeNote(person,note.value);updateNote();message('추가 설명은 이 방에만 저장돼.');});
     function mark(){
-        const active=matching();
-        for(const r of rows){
-            const on=r===active;
-            r.item.classList.toggle('rd-active',on);
-            r.check.hidden=!on;
-            r.use.disabled=on;
-            r.use.textContent=on?'사용 중':'사용';
+        const edit=draft(person);
+        const active=edit.versionId??(edit.values.description!==undefined?'@room':'@base');
+        for(const line of list.children){
+            const selected=line.dataset.version===active;
+            line.classList.toggle('rd-active',selected);
+            const use=line.querySelector('.rd-use');
+            use.textContent=selected?'✓ 적용 중':'적용';
+            use.disabled=selected;
+            const label=line.querySelector('.rd-name').textContent;
+            use.setAttribute('aria-label',label+(selected?' 적용 중':' 적용'));
+            line.querySelector('.rd-remove').setAttribute('aria-label',label+' 삭제');
+            use.setAttribute('aria-pressed',String(selected));
         }
-        const modified=!active&&body!==base&&!!body.trim();
-        info.classList.toggle('rd-modified',modified);
-        status.textContent=modified?'현재 설명과 일치하는 버전이 없어.':active?'사용 중 · '+active.label:'카드 원본 사용 중';
-        keep.hidden=!modified;
-        restore.hidden=body===base&&!name;
+        heading.textContent='설명 목록 · '+list.children.length;
     }
-    function apply(label,description,reset=false){
-        if(!matching()&&body!==base&&body.trim()&&body!==description&&
-            !confirm('현재 설명이 버전 목록에 없어. 저장하지 않고 바꿀까?'))return;
-        name=label;body=description;
-        storeDraft(false,{name,values:reset?{}:{description},note});
-        used=true;
-        syncRoomEditor(true);
-        mark();
+    function collapse(){
+        if(!expanded)return false;
+        const {toggle,box}=expanded;
+        expanded=null;
+        clearTimeout(timer);sequence++;
+        box.remove();toggle.setAttribute('aria-expanded','false');
+        toggle.focus({preventScroll:true});
+        message();
+        return true;
     }
-    function persist(){
-        settings().versions[id]=library;
-        save();
-    }
-    function duplicate(source){
-        const description=source?.text.value??body;
-        let i=Object.keys(library).length+1;
-        while(Object.hasOwn(library,JSON.stringify('설명 '+i)))i++;
-        const label='설명 '+i;
-        library[JSON.stringify(label)]={description};
-        persist();
-        const row=append(label,description);
-        mark();
-        row.item.scrollIntoView({block:'nearest'});
-        row.title.focus({preventScroll:true});row.title.select();
-    }
-    function append(label,description,foreign=false){
-        const item=make('section',list,'rd-row');
-        const line=make('div',item,'rd-line');
-        const title=make('input',line,'text_pole rd-title');
-        title.type='text';title.value=label;title.readOnly=foreign;
+    function expand(line,toggle,item,selectName){
+        const same=expanded?.toggle===toggle;
+        collapse();
+        if(same)return;
+        toggle.setAttribute('aria-expanded','true');
+        const box=node('div',line,'','rd-editor');
+        expanded={toggle,box,line};
+        const title=node('input',box);
+        title.type='text';title.value=item.name;
         title.setAttribute('aria-label','버전 이름');
-        const check=make('span',line,'rd-check','✓');
-        const use=action(line,'사용',()=>apply(row.label,text.value),'rd-use');
-        const text=make('textarea',item,'text_pole rd-body');
-        text.rows=7;text.value=description;text.readOnly=foreign;
-        text.setAttribute('aria-label','대체 설명 본문');
-        const meta=make('div',item,'rd-meta');
-        const message=make('small',meta,'',foreign?'Alternate Fields · 읽기 전용':'');
-        const tokens=make('small',meta);
-        const row={item,label,title,text,use,check};
-        rows.add(row);
-        let revision=0,timer;
-        function count(delay){
+        title.hidden=item.id==='@base'||item.id==='@room';
+        const text=node('textarea',box);
+        text.rows=6;text.value=item.description;
+        text.setAttribute('aria-label','설명 본문');
+        const meta=node('div',box,'','row');
+        const source=node('small',meta,'','grow');
+        const tokens=node('small',meta);
+        function origin(){
+            source.textContent=item.id==='@base'?'수정하면 새 버전으로 저장돼.':
+                item.id==='@room'?'이 방에 남은 본문 · 수정 시 새 버전':
+                item.source==='remote'?'이전 Remote 버전':item.source==='top'?'TopSlideBar':
+                person?'페르소나에 자동 저장':'카드에 자동 저장';
+        }
+        function count(){
+            const ticket=++sequence,value=text.value;
             clearTimeout(timer);
-            const ticket=++revision,value=text.value;
             tokens.textContent=value.length+'자';
-            if(!c.getTokenCountAsync)return;
+            if(!ctx().getTokenCountAsync)return;
             timer=setTimeout(async()=>{
-                if(!valid()||!rows.has(row))return;
                 try{
-                    const n=await c.getTokenCountAsync(value);
-                    if(ticket===revision&&valid()&&rows.has(row))tokens.textContent=n+' 토큰';
-                }catch{/* Character count is already visible. */}
-            },delay);
+                    const n=await ctx().getTokenCountAsync(value);
+                    if(valid()&&ticket===sequence)tokens.textContent=n+' 토큰';
+                }catch{/* Keep character count. */}
+            },350);
         }
-        row.cleanup=()=>clearTimeout(timer);
-        count(0);
-        if(foreign){
-            action(line,'복사',()=>duplicate(row));
-            return row;
+        function change(patch){
+            if(!valid()||expanded?.line!==line)return;
+            try{
+                const old={...item};
+                const next=local(()=>item.id==='@room'?writeBody(person,patch.description):
+                    editVersion(person,item.id==='@base'?null:item.id,patch));
+                if(!next)return;
+                const fork=old.id!==next.id;
+                Object.assign(item,next);
+                if(fork){
+                    item.source='main';
+                    if(old.id!=='@room'&&versionList(person).some(v=>v.id===old.id))makeRow(old,line);
+                    if(old.id==='@base')makeRow(old,line);
+                    title.hidden=false;
+                    line.querySelector('.rd-remove').hidden=false;
+                    line.dataset.version=next.id;
+                }
+                if(!patch.name)title.value=next.name;
+                toggle.querySelector('.rd-name').textContent=next.name;
+                toggle.title=next.name;
+                title.setAttribute('aria-invalid','false');
+                mark();origin();message(fork?'새 버전을 이 방에만 적용했어.':'');
+            }catch(err){
+                if('name' in patch)title.setAttribute('aria-invalid','true');
+                status(err.message,true);
+            }
         }
-        action(line,'삭제',()=>{
-            if(!confirm('이 공용 버전을 삭제할까? 이미 적용한 방의 내용은 유지돼.'))return;
-            delete library[JSON.stringify(row.label)];
-            persist();row.cleanup();rows.delete(row);item.remove();mark();add.focus();
-        },'rd-delete');
-        title.oninput=()=>{
-            if(!valid())return;
-            const next=title.value.trim(),k=JSON.stringify(next),old=JSON.stringify(row.label);
-            const invalid=!next||(old!==k&&Object.hasOwn(library,k));
-            title.setAttribute('aria-invalid',String(invalid));
-            message.textContent=invalid?'빈 이름이나 중복된 이름은 저장할 수 없어.':'';
-            if(invalid||old===k||!Object.hasOwn(library,old))return;
-            library[k]=library[old];delete library[old];row.label=next;
-            persist();mark();
-        };
-        title.onblur=()=>{
-            title.value=row.label;title.setAttribute('aria-invalid','false');message.textContent='';
-        };
-        text.oninput=()=>{
-            if(!valid())return;
-            const k=JSON.stringify(row.label);
-            if(!Object.hasOwn(library,k))return;
-            library[k]={...library[k],description:text.value};
-            persist();count(350);mark();
-        };
-        return row;
+        title.onchange=()=>{change({name:title.value});title.value=item.name;};
+        title.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();title.blur();}};
+        text.oninput=()=>{change({description:text.value});count();};
+        origin();count();
+        if(selectName){title.focus({preventScroll:true});title.select();}
+        line.scrollIntoView({block:'nearest'});
     }
-    for(const [k,value] of Object.entries(library)){
-        let label;
-        try{label=JSON.parse(k);}catch{continue;}
-        if(typeof label==='string'&&label)append(label,value?.description??base);
+    function makeRow(item,before){
+        const line=node('div',list,'','rd-item');
+        if(before)list.insertBefore(line,before);
+        line.dataset.version=item.id;
+        const head=node('div',line,'','rd-line');
+        const toggle=button(head,'',()=>expand(line,toggle,item),'rd-toggle');
+        toggle.setAttribute('aria-expanded','false');
+        icon(toggle,'down');
+        node('span',toggle,item.name,'rd-name');
+        toggle.title=item.name;
+        button(head,'적용',()=>local(()=>{
+            const edit=draft(person);
+            if(edit.values.description!==undefined&&!edit.versionId&&!confirm('목록에 없는 이 방의 본문을 바꿀까? 추가 설명은 유지돼.'))return;
+            selectVersion(person,item.id==='@base'?null:item.id);
+            if(list.querySelector('[data-version="@room"]'))render();
+            else mark();
+            message('이 방에 적용했어.');
+        }),'rd-use');
+        const del=button(head,'삭제',()=>local(()=>{
+            const target=item.source==='remote'?'이전 Remote 목록':item.source==='top'?'TopSlideBar':person?'페르소나':'캐릭터 카드';
+            if(!confirm(target+'에서 「'+item.name+'」 버전을 삭제할까? 연결된 방에는 현재 본문이 남아.'))return;
+            removeVersion(person,item.id);
+            render();add.focus({preventScroll:true});message();
+        }),'rd-remove');
+        del.hidden=item.id==='@base'||item.id==='@room';
+        return {line,toggle};
     }
-    if(!rows.size&&body.trim()){
-        const first=name.trim()||'설명 1';
-        library[JSON.stringify(first)]={description:body};
-        persist();append(first,body);
-    }
-    for(const v of external)append(v.name,v.description,true);
-    mark();
-    const popup=new c.Popup(root,c.POPUP_TYPE.TEXT,'',{wide:true,large:true,allowVerticalScrolling:true,okButton:'닫기'});
-    function stop(){stopped=true;for(const r of rows)r.cleanup();}
-    currentPopup={popup,stop};
-    try{await popup.show();}
-    finally{
-        if(currentPopup?.popup===popup)currentPopup=null;
-        const same=valid();
-        stop();
-        if(same){
-            finish?.(used);
-            if(trigger?.isConnected)trigger.focus({preventScroll:true});
+    function render(openId,selectName=false){
+        clearTimeout(timer);sequence++;expanded=null;
+        list.replaceChildren();
+        makeRow({id:'@base',name:person?'페르소나 원본':'카드 원본',description:base});
+        const edit=draft(person);
+        if(!edit.versionId&&edit.values.description!==undefined)
+            makeRow({id:'@room',name:edit.name||'이 방의 설명',description:edit.values.description});
+        let target;
+        for(const item of versionList(person)){
+            const controls=makeRow(item);
+            if(item.id===openId)target={...controls,item};
         }
+        updateNote();mark();message();
+        if(target)expand(target.line,target.toggle,target.item,selectName);
     }
+    const unsubscribe=watchVersions((kind,reason)=>{
+        if(kind!==person||!valid()||busy)return;
+        if(reason==='save')return message();
+        if(reason==='note')return updateNote();
+        render();
+    });
+    render();
+    return {collapse,dispose(){disposed=true;unsubscribe();clearTimeout(timer);}};
 }
