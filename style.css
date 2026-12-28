@@ -207,6 +207,9 @@ button.fold-books{width:27px;vertical-align:middle;height:28px;min-height:28px}
 .back{gap:5px;background:none;color:var(--accent);border:none;padding:4px 0 10px}
 .editor-actions{position:sticky;bottom:-12px;background:var(--paper);border-top:1px solid var(--line);margin:0 -10px -12px;padding:6px 9px;justify-content:flex-end}
 .editor-actions .primary{order:1}
+.lore-export summary{display:list-item;color:var(--accent);font-size:13px;padding:5px 0}
+.lore-export button{width:100%;margin-top:7px}
+.lore-export small:not(:empty){color:var(--ink);margin-top:5px}
 .linked-book{gap:7px}
 .linked-book+.linked-book{border-top:1px solid var(--sep)}
 .linked-book .grow{font-weight:650}

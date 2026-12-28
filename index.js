@@ -7,6 +7,7 @@ import {getCharaFilename} from '../../../utils.js';
 import {ctx,settings,current,room,key,owner,copy,save,avatar,card,profile,profiles,model,models,preset,presetId,
     order,switches,setSwitches,snapshot,remember,restore,choose,personaNames,listedAvatar,avatarFiles,invalidateAvatars,missingPersonas,externalVersions,original,subject,draft,storeDraft,effective} from './state.js';
 import * as gen from './generation.js';
+import {activationPatch,conditions,conditionOf,keyText,saveCopies} from './lore.js';
 
 const tabs=['홈','모델','프리셋','페르소나','캐릭터','월드인포','QR','기록','설정'];
 let host,root,bar,fab,panel,main,foot,fold,tab=0,view='이번 응답',revision=0,epoch=0,queue=Promise.resolve(),busy=0;
@@ -57,7 +58,7 @@ function diagnostics(parent){
         const available=fn=>typeof fn==='function'?'있음':'없음';
         const rect=panel.getBoundingClientRect();
         report.textContent=[
-            'Remote 0.7.3', '최근 입력 · '+lastInput,
+            'Remote 0.8.0', '최근 입력 · '+lastInput,
             '패널 · '+tabs[tab]+' '+Math.round(rect.width)+'×'+Math.round(rect.height),
             '플로팅 · '+(fab.hidden?'숨김':'표시'),
             '채팅 조회 · '+available(c.getCurrentChatId),
@@ -1122,6 +1123,53 @@ function baseBooks(c){
     for(const name of worldInfo.selected_world_info||[])add(name,'공용');
     return links;
 }
+// Export never links a book or removes the room's originals.
+function exportLore(label,getRows,onCreate){
+    const rev=revision,id=key();
+    const section=box(''),form=node('details',section);
+    section.classList.add('lore-export');
+    node('summary',form,label);
+    form.ontoggle=()=>{
+        if(!form.open||form.childElementCount>1)return;
+        const names=[...gen.bookNames()].sort((a,b)=>a.localeCompare(b,'ko'));
+        const choices=[['','새 책 만들기'],...names.map(name=>[name,'기존 책에 추가 · '+name])];
+        const target=select(form,'저장할 곳',choices,'',name=>{newBook.hidden=!!name;});
+        target.setAttribute('aria-label','저장할 곳');
+        const newBook=node('div',form);
+        const title=input(newBook,'새 책 이름');
+        title.setAttribute('aria-label','새 책 이름');
+        title.placeholder='월드인포 목록에 표시할 이름';
+        hint(form,'현재 내용을 복사해. 이 방의 원본과 연결 설정은 그대로야. 연결된 책에 추가하면 두 번 적용될 수 있어.');
+        const result=node('small',form);
+        result.setAttribute('role','status');
+        button(form,'월드인포로 저장',async b=>{
+            const valid=()=>revision===rev&&key()===id&&b.isConnected;
+            if(!valid()||b.disabled)return;
+            const create=!target.value,name=target.value||title.value.trim().replace(/\.json$/i,'').trim();
+            const rows=structuredClone(getRows());
+            if(!name)throw Error('새 책 이름을 입력해 줘.');
+            if(!create&&!confirm('‘'+name+'’에 엔트리 '+rows.length+'개를 추가할까? 기존 항목은 그대로 남아.'))return;
+            b.disabled=target.disabled=title.disabled=true;
+            result.textContent='저장 중…';
+            try{
+                const refreshed=await saveCopies(name,create,rows,valid);
+                if(!valid())return;
+                const message='‘'+name+'’에 '+rows.length+'개 저장했어.';
+                result.textContent=message+(refreshed?'':' 책 목록을 새로고침해 줘.');
+                if(create){
+                    target.add(new Option('기존 책에 추가 · '+name,name));
+                    title.value='';
+                    if(refreshed)onCreate?.();
+                }
+                status(result.textContent);
+            }catch(error){
+                if(valid()){
+                    result.textContent='';throw error;
+                }
+            }finally{b.disabled=target.disabled=title.disabled=false;}
+        },'primary');
+    };
+}
 function manageBooks(r,ui,rev){
     const c=ctx(),base=baseBooks(c),available=new Set(gen.bookNames());
     const linked=new Set([...(r.added?.length?[gen.localBook]:[]),...(r.books||[]),...base.keys()]);
@@ -1152,6 +1200,7 @@ function manageBooks(r,ui,rev){
         q.oninput();
     }else hint(p,available.size?'모든 책이 연결돼 있어.':'추가할 월드인포 책이 없어.');
     caption.textContent=linked.size+'권 · '+[...linked].filter(n=>!r.excluded?.includes(n)).length+'권 사용 중';
+    if(r.added?.length)exportLore('이 방 전용 '+r.added.length+'개 모두 월드인포로 저장',()=>r.added,()=>{ui.scroll=main.scrollTop;draw();});
     const list=box('연결된 책 · '+linked.size);
     if(!linked.size)hint(list,'연결된 책이 없어. 위에서 책을 골라 +를 눌러 줘.');
     for(const name of linked){
@@ -1391,7 +1440,7 @@ async function lore(rev){
                 }else{
                     node('strong',copy,label);
                     const keys=[...(e.key||[]),...(e.keysecondary||[])].join(' · ');
-                    node('small',copy,mode+(mode!=='상시'&&keys?' · '+keys:''));
+                    node('small',copy,mode+' · 순서 '+(e.order??100)+(mode!=='상시'&&keys?' · '+keys:''));
                 }
                 const undo=button(line,'',()=>{
                     const patch=r.entries?.[k];
@@ -1430,6 +1479,13 @@ async function lore(rev){
     main.onscroll=()=>{if(revision===rev)ui.scroll=main.scrollTop;};
 }
 function editLore(e,fresh=false){
+    const r=room(),local=e.world===gen.localBook;
+    if(local&&!fresh){
+        // The scanned view strips decorators and forces disable on muted books.
+        e=r.added?.find(x=>x.uid===e.uid);
+        if(!e)throw Error('이 방의 엔트리를 찾지 못했어.');
+        e={...e,world:gen.localBook};
+    }
     loreState().scroll=main.scrollTop;
     revision++;
     main.onscroll=null;
@@ -1448,14 +1504,34 @@ function editLore(e,fresh=false){
     power.disabled=!!excluded;
     if(excluded)hint(p,'책이 꺼져 있어. 책을 켜면 개별 설정이 적용돼.');
     const title=input(p,'제목',e.comment||'');
-    const keys=input(p,'키워드 · 쉼표로 구분',e.key?.join(', ')||'');
-    const mode=select(p,'활성화 방식',['상시','키워드','벡터'],e.constant?'상시':e.vectorized?'벡터':'키워드',()=>{});
+    const mode=select(p,'활성화 방식',['상시','키워드','벡터'],entryMode(e),syncMode);
+    const keys=input(p,'기본 키워드 · 쉼표로 구분',keyText(e.key));
+    const secondary=input(p,'조건 키워드 · 쉼표로 구분',keyText(e.keysecondary));
+    secondary.setAttribute('aria-label','조건 키워드');
+    const condition=select(p,'조건 방식',conditions,conditionOf(e),()=>{});
+    condition.setAttribute('aria-label','조건 방식');
+    const note=hint(p,'');
+    function syncMode(){
+        note.textContent=mode.value==='상시'?'상시 모드에서는 키워드 조건을 검사하지 않아.'
+            :'기본 키워드가 맞을 때 조건을 검사해. 조건 키워드를 비우면 기본 키워드만 사용해.';
+    }
+    syncMode();
     const content=input(p,'내용',e.content||'',true);
     content.rows=9;
     const pos=select(p,'삽입 위치', [['0','캐릭터 앞'],['1','캐릭터 뒤'],['2','작가 노트 앞'],['3','작가 노트 뒤'],['4','깊이 지정'],['5','대화 예시 앞'],['6','대화 예시 뒤'],['7','아웃렛']],String(e.position??0),()=>{});
+    const orderField=input(p,'순서 · 같은 분류에서 큰 숫자부터',e.order??100);
+    orderField.type='number';orderField.setAttribute('aria-label','순서');
     const depth=input(p,'깊이',e.depth??4);
     depth.type='number';depth.min='0';
-    const ops=node('div',main,'','wrap editor-actions'),r=room(),k=gen.loreId(e);
+    function readPatch(){
+        const activation=activationPatch(e,keys.value,secondary.value,condition.value,orderField.value);
+        const patch={...activation,comment:title.value,constant:mode.value==='상시',
+            vectorized:mode.value==='벡터',content:content.value,position:Number(pos.value),depth:Math.max(0,Number(depth.value)||0)};
+        if(!excluded&&(fresh||enabled!==!e.disable))patch.disable=!enabled;
+        return patch;
+    }
+    if(local)exportLore('이 엔트리를 월드인포로 저장',()=>[{...e,...readPatch()}]);
+    const ops=node('div',main,'','wrap editor-actions'),k=gen.loreId(e);
     if(!fresh && e.world!==gen.localBook){
         button(ops,'원본 비교',async b=>{
             const rev=revision;
@@ -1469,9 +1545,7 @@ function editLore(e,fresh=false){
         });
     }
     button(ops,'이 방에 저장',()=>{
-        const patch={comment:title.value,key:keys.value.split(',').map(x=>x.trim()).filter(Boolean),constant:mode.value==='상시',
-            vectorized:mode.value==='벡터',content:content.value,position:Number(pos.value),depth:Math.max(0,Number(depth.value)||0)};
-        if(!excluded&&(fresh||enabled!==!e.disable))patch.disable=!enabled;
+        const patch=readPatch();
         if(fresh)(r.added??=[]).push({...e,...patch});
         else if(e.world===gen.localBook)Object.assign(r.added.find(x=>x.uid===e.uid),patch);
         else (r.entries??={})[k]={...r.entries[k],...patch};
@@ -2021,7 +2095,7 @@ function escape(e){
 }
 function addStyles(scope){
     const css=node('link',scope);
-    css.rel='stylesheet';css.href=new URL('./style.css?v=0.7.3',import.meta.url).href;
+    css.rel='stylesheet';css.href=new URL('./style.css?v=0.8.0',import.meta.url).href;
     css.onerror=()=>{if(css.isConnected)fail(Error('리모컨 스타일을 불러오지 못했어. 새로고침해 줘.'));};
 }
 export function onEnable(){
