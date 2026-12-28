@@ -10,7 +10,7 @@ const panel=new Function('document','Option','confirm','c',`
     const settings=()=>c,save=()=>{},card=()=>c,original=()=>c,draft=()=>c.edit;
     const readUI=(_,get)=>get(),effective=()=>c,externalVersions=()=>c.external;
     const fail=e=>{c.error=e.message;},status=()=>{};
-    const storeDraft=(_,v)=>{c.edit=v;};
+    const storeDraft=(_,v)=>{c.edit=v;},syncRoomEditor=()=>{};
     const icon=()=>document.createElement('span');
     function rerender(){releaseAlternates();main.replaceChildren();profilesPage(false);}
     ${part('const node=', 'function status(')}
@@ -126,4 +126,12 @@ test('a room change blocks both saving and applying',async()=>{
     assert.match(c.error,/대상이 바뀌었어/);
     assert.deepEqual(Object.keys(c.versions.card),['"여름"']);
     assert.equal(c.edit.name,'여름');
+});
+
+test('a stale panel cannot overwrite a newer inline edit',async()=>{
+    const {c,click}=await fixture();
+    c.edit={...c.edit,values:{description:'새 본문'}};
+    await click('이 방에 적용');
+    assert.match(c.error,/기본 편집창/);
+    assert.equal(c.edit.values.description,'새 본문');
 });

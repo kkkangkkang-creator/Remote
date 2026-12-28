@@ -1,3 +1,4 @@
+import {enableRoomEditor,syncRoomEditor,disableRoomEditor} from './room-editor.js';
 import {historyRows,limitFor,limits,editHistory} from './history.js';
 import {describeTrigger} from './triggers.js';
 import {isGenerating} from '../../../../script.js';
@@ -58,7 +59,7 @@ function diagnostics(parent){
         const available=fn=>typeof fn==='function'?'있음':'없음';
         const rect=panel.getBoundingClientRect();
         report.textContent=[
-            'Remote 0.8.1', '최근 입력 · '+lastInput,
+            'Remote 0.8.2', '최근 입력 · '+lastInput,
             '패널 · '+tabs[tab]+' '+Math.round(rect.width)+'×'+Math.round(rect.height),
             '플로팅 · '+(fab.hidden?'숨김':'표시'),
             '채팅 조회 · '+available(c.getCurrentChatId),
@@ -480,6 +481,7 @@ function switchRoom(){
     setQrOpen(false);mountQr();
     awaitingPrompt='';truncated=false;
     close(true);
+    syncRoomEditor(true);
     checkContext();
     if(!readUI('채팅 조회',key))return;
     const s=settings(),r=current();
@@ -569,7 +571,7 @@ function importRoom(data){
     const api=globalThis.quickReplyApi;
     sessionBase??=snapshot(); managed=true;
     settings().rooms[key()]={...next,last:room().last};
-    save();
+    save();syncRoomEditor(true);
     if(qr&&api){
         for(const n of api.listChatSets())if(!qr.includes(n))api.removeChatSet(n);
         for(const n of qr)if(api.listSets().includes(n)&&!api.listChatSets().includes(n))api.addChatSet(n);
@@ -1033,6 +1035,11 @@ function profilesPage(person){
     const startText=text.value,startName=name.value;
     function guard(){
         if(chat!==key()||id!==subject(person))throw Error('대상이 바뀌었어. 탭을 다시 열어 줘.');
+        if(!person){
+            const latest=draft(false);
+            if(latest.values?.description!==edit.values?.description||latest.note!==edit.note||latest.name!==edit.name)
+                throw Error('기본 편집창에서 이 방의 설명이 바뀌었어. 캐릭터 탭을 다시 열어 줘.');
+        }
     }
     function canReplace(){
         guard();
@@ -1041,6 +1048,7 @@ function profilesPage(person){
     function apply(label,values,message){
         guard();
         storeDraft(person,{name:label,values,note:note.value});
+        if(!person)syncRoomEditor(true);
         rerender(message);
     }
     function values(){return text.value===base?{}:{description:text.value};}
@@ -2121,7 +2129,7 @@ function escape(e){
 }
 function addStyles(scope){
     const css=node('link',scope);
-    css.rel='stylesheet';css.href=new URL('./style.css?v=0.8.1',import.meta.url).href;
+    css.rel='stylesheet';css.href=new URL('./style.css?v=0.8.2',import.meta.url).href;
     css.onerror=()=>{if(css.isConnected)fail(Error('리모컨 스타일을 불러오지 못했어. 새로고침해 줘.'));};
 }
 export function onEnable(){
@@ -2152,6 +2160,10 @@ export function onEnable(){
     }
     globalThis.remoteReleaseCard=gen.capturePrompt;
     listen('CHAT_CHANGED',switchRoom);
+    enableRoomEditor();
+    listen('CHARACTER_EDITOR_OPENED',()=>syncRoomEditor(true));
+    listen('CHARACTER_EDITED',()=>syncRoomEditor());
+    listen('CHARACTER_PAGE_LOADED',()=>syncRoomEditor());
     mountEditorButtons();
     for(const event of ['CHARACTER_EDITOR_OPENED','CHARACTER_PAGE_LOADED','PERSONA_CHANGED','CHAT_CHANGED']){
         listen(event,mountEditorButtons);
@@ -2221,6 +2233,7 @@ export function onDisable(){
     releaseAlternates();unmountQr();
     for(const b of editorButtons.values())b.remove();
     editorButtons.clear();
+    disableRoomEditor();
     dock.remove();dock=strip=quick=profileBtn=profileText=portrait=lastPortrait=null;
     warningButton=floatCount=floatWarning=panelTitle=caption=menu=menuButton=panelWarning=null;
     awaitingPrompt='';truncated=false;
