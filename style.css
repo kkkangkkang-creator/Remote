@@ -320,26 +320,45 @@ details[open]>summary:before{transform:rotate(90deg)}
 .clear-choices button{flex:1;font-size:12px}
 @media(max-width:360px){.history-controls button.action{padding:0 3px;gap:3px}}
 /* Description versions */
-.alt-heading{margin:4px 0}
-.alt-trigger{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;background:var(--band);color:var(--accent)}
-.alt-trigger .icon{width:15px}
-.alt-header{position:sticky;top:-8px;z-index:2;display:flex;align-items:center;gap:4px;padding:4px 0;background:var(--paper);border-top:1px solid var(--line)}
-.alt-header button.plain{font-size:12px;padding:3px}
-.alt-card{padding:8px 12px}
+.description-editor button,.alternates button{
+    display:inline-flex;align-items:center;justify-content:center;gap:5px;
+    word-break:keep-all;overflow-wrap:anywhere;font-size:13px;line-height:1.35;
+}
+.description-editor .row+.row{margin-top:8px}
+.alt-trigger,.alt-reset{flex:none;color:var(--accent)}
+.alt-trigger{background:var(--band);border-color:var(--accent)}
+.description-editor .save-actions button{flex:1 1 auto}
+.alt-header{
+    position:sticky;top:-8px;z-index:2;display:flex;align-items:center;flex-wrap:wrap;
+    gap:4px;padding:6px 0 8px;background:var(--paper);
+}
+.alt-header .alt-back{margin-right:auto}
+.alt-header button.plain{font-size:12px;padding-inline:5px}
+.alt-header .icon{width:16px;height:16px}
+.alt-card{padding:11px;scroll-margin-top:60px}
 .alt-card.active{border-color:var(--on);box-shadow:inset 0 0 0 .5px var(--on)}
-.alt-active{font-size:11px;color:var(--on);background:var(--ont);padding:4px 8px;border-radius:7px;white-space:nowrap;font-weight:750}
-.alt-card input{flex:1;font-weight:700;font-size:14px}
-.alt-card input:read-only,.alt-card textarea:read-only{background:none;border:0;padding:0}
-.alt-card textarea{margin:5px 0 9px;min-height:65px;font-size:13px;line-height:1.65}
-.alt-card textarea:read-only{resize:none}
-.alt-card.editing textarea{min-height:155px}
-.alt-card .row:last-child{border-top:1px solid var(--sep);padding-top:7px}
-.alt-use,.alt-save{font-size:12px;min-height:30px;padding:3px 12px}
-.alt-tokens{font-variant-numeric:tabular-nums}
+.alt-card strong,.description-editor strong{font-size:14px}
+.alt-active{font-size:12px;color:var(--on);background:var(--ont);padding:3px 7px;border-radius:6px;white-space:nowrap;font-weight:700}
+.alt-tokens{margin-inline-start:auto;font-variant-numeric:tabular-nums}
+.alt-preview{margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
+.alt-preview.collapsed{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.alt-actions{display:flex;align-items:stretch;justify-content:flex-end;flex-wrap:wrap;gap:6px;border-top:1px solid var(--sep);padding-top:8px}
+.alt-actions .plain{margin-inline-end:auto;padding-inline:6px}
+.alt-use{min-width:38%}
+.alt-card.editing textarea{min-height:clamp(132px,33dvh,320px)}
+.alt-card.editing .row{margin-block:6px}
+.alt-card.editing .alt-actions button{flex:1 1 auto}
+.alt-card.editing .alt-actions{position:sticky;bottom:-12px;background:var(--card);padding-bottom:8px}
+.alt-card.editing input,.alt-card.editing textarea,.description-editor :is(input,textarea,select){border-color:var(--soft)}
+@media(pointer:coarse),(max-width:600px){
+    .alternates button,.description-editor :is(button,input:not([type="range"]),select,summary){min-height:44px;min-width:44px}
+    .description-editor summary{padding-block:12px}
+    .alt-card.editing input:not([type="range"]){height:44px}
+}
 @media(pointer:coarse){
     .qr-row,.qr-set,.row:has(.power){min-height:44px}
     .linked-book.row{min-height:58px}
-    .qr-row button,.qr-set button,.bar-actions button,.bar-main button,.entry .undo,.alt-card button,.action,.lore-tabs button{position:relative}
-    :is(.qr-row button,.qr-set button,.bar-actions button,.bar-main button,.entry .undo,.alt-card button,.action,.lore-tabs button):before{content:"";position:absolute;inset:min(0px,calc(50% - 22px)) 0}
+    .qr-row button,.qr-set button,.bar-actions button,.bar-main button,.entry .undo,.action,.lore-tabs button{position:relative}
+    :is(.qr-row button,.qr-set button,.bar-actions button,.bar-main button,.entry .undo,.action,.lore-tabs button):before{content:"";position:absolute;inset:min(0px,calc(50% - 22px)) 0}
 }
 @supports(-webkit-touch-callout:none){input:focus,textarea:focus,select:focus{font-size:16px}}
