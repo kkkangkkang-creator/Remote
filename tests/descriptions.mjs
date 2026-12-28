@@ -137,7 +137,72 @@ test('generation reads the linked character version and restores the original af
     gen.start('normal',{},true);
     assert.equal(c.characters[0].description,'온실\n\n아침');
     assert.equal(card.description,'카드 본문');
+    gen.promptReady({},true);
+    assert.equal(c.characters[0],card);
+});
+
+// Mirror ST's Generate order. Only real sends run interceptors, and the
+// Chat Completion persona marker and preset macros read the fields afterwards.
+test('real sends keep both room versions through late persona and macro reads',async()=>{
+    const {api,c,gen,p,card,submitted,switchTo}=fixture();
+    api.writeBody(false,'정원 관리인');api.writeNote(false,'오전 근무');
+    api.writeBody(true,'조경사');api.writeNote(true,'새 모자');
+    await api.flushVersions();
+    const character='정원 관리인\n\n오전 근무',persona='조경사\n\n새 모자';
+    for(const type of ['normal','swipe','regenerate','continue']){
+        try{
+            gen.start(type,{},false);
+            const early=c.characters[0].description.trim();
+            gen.capturePrompt([]);
+            const prompt=[early,p.persona_description,c.characters[0].description.trim(),p.persona_description.trim()];
+            assert.deepEqual(prompt,[character,persona,character,persona]);
+            assert.equal(c.characters[0].data.description,character);
+            assert.equal(JSON.parse(JSON.stringify({power_user:p})).power_user.persona_description,'기본 소개');
+            assert.equal(submitted(),'카드 본문');
+            gen.promptReady({prompt},false);
+            assert.equal(c.characters[0],card);
+            assert.equal(p.persona_description,'기본 소개');
+            assert.ok(!Object.hasOwn(p,'toJSON'));
+        }finally{gen.reset();}
+    }
+    switchTo('two');
+    gen.start('normal',{},false);
     gen.capturePrompt([]);
     assert.equal(c.characters[0],card);
-    gen.finish();
+    assert.equal(p.persona_description,'기본 소개');
+    gen.promptReady({},false);
+});
+test('token preview inside a real send cannot release the active descriptions',async()=>{
+    const {api,c,gen,p,card}=fixture();
+    api.writeBody(false,'유리 온실');api.writeBody(true,'');
+    await api.flushVersions();
+    try{
+        gen.start('normal',{},false);
+        gen.capturePrompt([]);
+        gen.start('normal',{},true);
+        gen.promptReady({},true);
+        assert.equal(c.characters[0].description,'유리 온실');
+        assert.equal(p.persona_description,'');
+        assert.equal(JSON.parse(JSON.stringify(p)).persona_description,'기본 소개');
+    }finally{gen.reset();}
+    assert.equal(c.characters[0],card);
+    assert.equal(p.persona_description,'기본 소개');
+});
+test('aborting preserves a newer persona, chat selection and pending card writes',async()=>{
+    const {api,c,gen,p,card,personas}=fixture();
+    card.chat='one';card.json_data='{}';
+    api.writeBody(false,'겨울 정원');api.writeBody(true,'관리자');
+    await api.flushVersions();
+    gen.start('normal',{},false);
+    gen.capturePrompt([]);
+    c.characters[0].chat='two';
+    c.characters[0].json_data='{"updated":true}';
+    personas.user_avatar='other.png';
+    p.persona_description='새 방문자';
+    gen.reset();
+    assert.equal(c.characters[0],card);
+    assert.equal(card.chat,'two');
+    assert.equal(card.json_data,'{"updated":true}');
+    assert.equal(p.persona_description,'새 방문자');
+    assert.ok(!Object.hasOwn(p,'toJSON'));
 });

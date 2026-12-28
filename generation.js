@@ -61,10 +61,11 @@ export async function applyLore(groups) {
 
 // Substitute a transient card during field resolution. Never edit the saved card object.
 let release=()=>{}, releasePersona=()=>{}, unhook=()=>{}, timer, pending, scanning=false;
-export function releaseCard(){ release(); release=()=>{}; }
+let buildingDry;
 export function finish() {
     clearTimeout(timer);
-    releaseCard();
+    buildingDry=undefined;
+    release();release=()=>{};
     unhook();
     unhook=()=>{};
     releasePersona();releasePersona=()=>{};
@@ -76,12 +77,9 @@ export function forceEntries(rows){
     for(const e of rows)if(e?.world!=null&&e.uid!=null)forced.add(loreId(e));
 }
 export function capturePrompt(chat){
-    try{
-        if(tracking()&&Array.isArray(chat))pending.trace?.capture(chat,ctx());
-    }finally{
-        releaseCard();
-        if(Number(ctx().powerUserSettings?.persona_description_position)===0)releasePersona();
-    }
+    // Interceptors run BEFORE world info, prompt macros and the Chat Completion
+    // persona slot. Only capture here. GENERATE_AFTER_DATA ends field resolution.
+    if(tracking()&&Array.isArray(chat))pending.trace?.capture(chat,ctx());
 }
 export function reset() { finish(); batch=null; pending=null; scanning=false; forced.clear(); }
 function substituteCard() {
@@ -89,6 +87,13 @@ function substituteCard() {
     if(!base || c.groupId!=null || (!edit.note && !Object.hasOwn(edit.values||{},'description'))) return;
     const data=effective(false), index=c.characterId;
     const temp={...base,...data,data:{...base.data,...data}};
+    // A room switch or an in-flight extension save can update these while
+    // macros are still being resolved. Keep the original card in sync.
+    for(const prop of ['chat','json_data']){
+        if(Object.hasOwn(base,prop))Object.defineProperty(temp,prop,{
+            enumerable:true,configurable:true,get:()=>base[prop],set:value=>{base[prop]=value;},
+        });
+    }
     c.characters[index]=temp;
     release=()=>{ if(c.characters[index]===temp) c.characters[index]=base; };
 }
@@ -112,17 +117,30 @@ function substitutePersona(){
     // Let the host resolve macros and placement exactly once. Never modify
     // the persona's stored descriptor or restore over a later persona switch.
     const base=p.persona_description,active=avatar();
-    // The host may serialize settings during generation. Serialize the original
-    // while its prompt builder reads the temporary text via trim/String.
-    const value=new String(effective(true).description);
-    Object.defineProperty(value,'toJSON',{value:()=>base});
+    const value=effective(true).description;
+    if(value===base)return;
+    // ST's macro engine expects a primitive string, including for an empty
+    // override. A settings save during prompt assembly must still get the base.
+    const previous=Object.getOwnPropertyDescriptor(p,'toJSON'),serialize=p.toJSON;
+    const live=()=>avatar()===active&&p.persona_description===value;
+    function savedSettings(key){
+        const data=live()?{...p,persona_description:base}:p;
+        return typeof serialize==='function'?serialize.call(data,key):data;
+    }
+    Object.defineProperty(p,'toJSON',{configurable:true,value:savedSettings});
     p.persona_description=value;
     releasePersona=()=>{
-        if(avatar()===active&&p.persona_description===value)p.persona_description=base;
-        releasePersona=()=>{};
+        if(live())p.persona_description=base;
+        if(p.toJSON===savedSettings){
+            if(previous)Object.defineProperty(p,'toJSON',previous);
+            else delete p.toJSON;
+        }
     };
 }
 export function start(type,options,dry) {
+    // Token previews can run inside a live request. They share its fields
+    // and must not release them when the shorter preview finishes.
+    if(dry&&buildingDry===false)return;
     finish();
     const c=ctx(), id=key(c);
     if(!id) return;
@@ -141,11 +159,18 @@ export function start(type,options,dry) {
         }
     }
     if(!r?.edits && !r?.toggles)return;
-    const overrides=switches();
-    if(ctx().mainApi==='openai'&&promptManager&&Object.keys(overrides).length)hookPromptManager(promptManager,overrides);
-    substitutePersona();
-    substituteCard();
+    if(!dry&&c.onlineStatus==='no_connection')return;
+    buildingDry=!!dry;
     timer=setTimeout(finish,60000);
+    try{
+        const overrides=switches();
+        if(c.mainApi==='openai'&&promptManager&&Object.keys(overrides).length)hookPromptManager(promptManager,overrides);
+        substituteCard();
+        substitutePersona();
+    }catch(error){
+        finish();
+        throw error;
+    }
 }
 // Publish on activation, before streaming finishes. SillyTavern emits no
 // WORLD_INFO_ACTIVATED for zero hits, so finalize that case at prompt delivery.
@@ -185,6 +210,7 @@ export function activated(rows){
     if(tracking()&&values)return publish(values);
 }
 export function promptReady(data,dry){
+    if(buildingDry===!!dry)finish();
     if(dry)return;
     if(!scanning){forced.clear();return;}
     const changed=tracking()&&!pending.active&&publish(pending.scanned?.values?.()||[]);

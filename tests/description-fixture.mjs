@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 // Isolate the extension modules so each case has its own host, settings and timers.
 function load(file,env){
     const source=readFileSync(new URL('../'+file+'.js',import.meta.url),'utf8');
-    const names=[...source.matchAll(/^export (?:async )?(?:function|const) (\w+)/gm)].map(m=>m[1]);
+    const names=[...source.matchAll(/^export (?:async )?(?:function|const|class) (\w+)/gm)].map(m=>m[1]);
     const js=source.replace(/^import .*;$/gm,'').replace(/^export /gm,'');
     return new Function(...Object.keys(env),js+'\nreturn {'+names+'};')(...Object.values(env));
 }
@@ -42,7 +42,8 @@ export function fixture(){
         persona_descriptions:{'guest.png':{description:'기본 소개',connections:['preserved']}}};
     const writes=[];
     const c={characters:[card],characterId:0,extensionSettings:{},getCurrentChatId:()=>c.room,
-        room:'one',mainApi:'openai',menuType:'character_edit',powerUserSettings:p,saveSettingsDebounced(){},accept:true,
+        chat:[],chatMetadata:{},chatCompletionSettings:{chat_completion_source:'custom'},getChatCompletionModel:()=>'',
+        getPresetManager:()=>null,room:'one',mainApi:'openai',menuType:'character_edit',powerUserSettings:p,saveSettingsDebounced(){},accept:true,
         async writeExtensionFieldBulk(avatars,key,value){
             assert.deepEqual(avatars,[card.avatar]);
             writes.push({key,value:structuredClone(value)});
@@ -69,11 +70,12 @@ export function fixture(){
         return handled;
     }
     const env={document,personas,SillyTavern:{getContext:()=>c},confirm:()=>c.accept};
-    const state=load('state',env);
+    const state=load('state',{...env,CONNECT_API_MAP:{},promptManager:null});
     const versions=load('version-store',state);
     const rooms=load('room-editor',{...env,...state,baseDescription:state.original,...versions});
     const ui=load('descriptions',{...env,...state,...versions});
-    const gen=load('generation',{...state,...versions,promptManager:null,TriggerTrace:class{}});
+    const {TriggerTrace}=load('triggers',{wi:{},getStringHash:s=>s.length});
+    const gen=load('generation',{...state,...versions,promptManager:null,TriggerTrace});
     const api={...state,...versions,...rooms,...ui};
     const opened=[];
     api.enableRoomEditor(person=>opened.push(person));

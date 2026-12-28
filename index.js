@@ -61,7 +61,7 @@ function diagnostics(parent){
         const available=fn=>typeof fn==='function'?'있음':'없음';
         const rect=panel.getBoundingClientRect();
         report.textContent=[
-            'Remote 0.9.1', '최근 입력 · '+lastInput,
+            'Remote 0.9.2', '최근 입력 · '+lastInput,
             '패널 · '+tabs[tab]+' '+Math.round(rect.width)+'×'+Math.round(rect.height),
             '플로팅 · '+(fab.hidden?'숨김':'표시'),
             '채팅 조회 · '+available(c.getCurrentChatId),
@@ -1824,7 +1824,7 @@ function escape(e){
 }
 function addStyles(scope){
     const css=node('link',scope);
-    css.rel='stylesheet';css.href=new URL('./style.css?v=0.9.1',import.meta.url).href;
+    css.rel='stylesheet';css.href=new URL('./style.css?v=0.9.2',import.meta.url).href;
     css.onerror=()=>{if(css.isConnected)fail(Error('리모컨 스타일을 불러오지 못했어. 새로고침해 줘.'));};
 }
 export function onEnable(){
@@ -1906,6 +1906,7 @@ export function onEnable(){
     });
     listen('GENERATION_STOPPED',()=>{awaitingPrompt='';gen.reset();});
     listen('GENERATION_ENDED',async()=>{
+        gen.finish();
         awaitingPrompt='';
         if(!gen.addedSwipes())return;
         const run=epoch;
@@ -1914,7 +1915,6 @@ export function onEnable(){
             if(epoch===run)refreshHistory();
         }catch(e){if(epoch===run)fail(e);}
     });
-    for(const event of ['GENERATION_ENDED','CHAT_COMPLETION_PROMPT_READY','GENERATE_AFTER_COMBINE_PROMPTS'])listen(event,gen.finish);
     for(const event of ['PERSONA_CHANGED','OAI_PRESET_CHANGED_AFTER','CONNECTION_PROFILE_LOADED','SETTINGS_UPDATED','MESSAGE_SWIPED'])listen(event,refreshBar);
     switchRoom();
 }
